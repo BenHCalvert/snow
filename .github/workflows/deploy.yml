@@ -27,23 +27,27 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Unit tests
-        run: python -m unittest discover -s pipeline/tests -v
-
-      - name: Fetch SNOTEL data
-        run: python pipeline/build_data.py
-
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      - name: Build site
+      - name: Unit tests
+        run: python -m unittest discover -s pipeline/tests -v
+
+      - name: Front-end tests
         working-directory: web
         run: |
           npm ci
-          npm run build
+          npm test
+
+      - name: Fetch SNOTEL data
+        run: python pipeline/build_data.py
+
+      - name: Build site
+        working-directory: web
+        run: npm run build
 
       - uses: actions/upload-pages-artifact@v3
         with:

@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { parseStamp } from "../live";
 import type { Reachable, Series } from "../types";
 
 const MONTHS = ["Oct", "Nov", "Dec", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep"];
@@ -7,6 +8,11 @@ const fmtDay = (i: number) => {
   const d = new Date(Date.UTC(2001, 9, 1) + i * 86400000); // any non-leap water year works for labels
   return `${MONTHS[(d.getUTCMonth() + 3) % 12]} ${d.getUTCDate()}`;
 };
+
+const signed = (v: number | null | undefined) => (v == null ? "–" : `${v > 0 ? "+" : ""}${v}"`);
+// Hourly stamps are station clock time with no zone; parseStamp reads them as UTC, so format in UTC to show them as-is.
+const fmtAt = (at: string) =>
+  new Date(parseStamp(at)).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", timeZone: "UTC" });
 
 export default function SiteDetail({ site, onClose }: { site: Reachable; onClose: () => void }) {
   const [series, setSeries] = useState<Series | null>(null);
@@ -46,11 +52,21 @@ export default function SiteDetail({ site, onClose }: { site: Reachable; onClose
 
       <dl className="stats">
         <div><dt>Depth</dt><dd>{site.depth ?? "–"}"</dd></div>
+        <div><dt>24-hr Δ</dt><dd>{signed(site.dDepth24)}</dd></div>
+        <div><dt>3-day Δ</dt><dd>{signed(site.dDepth3)}</dd></div>
         <div><dt>SWE</dt><dd>{site.swe ?? "–"}"</dd></div>
         <div><dt>% of normal</dt><dd>{site.pctMed == null ? "–" : `${site.pctMed}%`}</dd></div>
-        <div><dt>3-day Δ</dt><dd>{site.dDepth3 == null ? "–" : `${site.dDepth3 > 0 ? "+" : ""}${site.dDepth3}"`}</dd></div>
         <div><dt>3-day hi / lo</dt><dd>{site.tmax3 == null ? "–" : `${Math.round(site.tmax3)}° / ${Math.round(site.tmin3 ?? 0)}°`}</dd></div>
-        <div><dt>As of</dt><dd className={site.stale ? "warn" : ""}>{site.asof ? new Date(`${site.asof}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" }) : "–"}</dd></div>
+        <div className="wide">
+          <dt>Latest reading</dt>
+          <dd className={site.stale ? "warn" : ""}>
+            {site.at
+              ? <>{fmtAt(site.at)} <span className="muted small">station time, hourly</span></>
+              : site.asof
+                ? <>{new Date(`${site.asof}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric" })} <span className="muted small">daily</span></>
+                : "–"}
+          </dd>
+        </div>
       </dl>
 
       <h3>Snow water equivalent this season</h3>

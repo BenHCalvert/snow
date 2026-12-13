@@ -20,6 +20,13 @@ main { position: relative; }
 
 .brand h1 { font-size: 20px; margin: 0 0 4px; }
 .brand p { margin: 0; }
+.freshness { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; }
+.freshness .live { color: #2e7d32; }
+.freshness .live::before { content: "●"; margin-right: 4px; font-size: 9px; vertical-align: 1px; }
+.refresh { flex: none; border: 1px solid var(--line); background: #fff; border-radius: 6px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
+.refresh:hover:not([aria-disabled="true"]) { background: #f1eee9; }
+.refresh[aria-disabled="true"] { opacity: .55; cursor: default; }
+.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 .muted { color: var(--muted); }
 .small { font-size: 12px; }
 .warn { color: var(--warn); }
@@ -28,9 +35,8 @@ main { position: relative; }
 .controls label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
 select, input[type="range"] { width: 100%; }
 select { padding: 6px; border-radius: 6px; border: 1px solid var(--line); background: #fff; }
-.seg { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg { display: grid; grid-template-columns: repeat(2, 1fr); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
 .seg button { border: 0; background: #fff; padding: 7px 4px; font-size: 12px; cursor: pointer; }
-.seg button + button { border-left: 1px solid var(--line); }
 .seg button.on { background: var(--accent); color: #fff; }
 .controls p { margin: 0; }
 
@@ -50,6 +56,7 @@ select { padding: 6px; border-radius: 6px; border: 1px solid var(--line); backgr
 .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 12px 0 0; }
 .stats div { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; }
 .stats dt { font-size: 11px; color: var(--muted); }
+.stats .wide { grid-column: 1 / -1; }
 .stats dd { margin: 0; font-weight: 600; font-variant-numeric: tabular-nums; }
 .chart { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 6px 0 0; }
 .detail a { color: var(--accent); }

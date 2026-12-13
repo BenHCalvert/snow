@@ -22,6 +22,14 @@ export const METRICS: Record<MetricKey, Metric> = {
     format: (s) => (s.depth == null ? "–" : `${s.depth}"`),
     help: "Current snow depth at the sensor, in inches.",
   },
+  dDepth24: {
+    label: "New snow (24 hr)",
+    short: "24-hr",
+    unit: '"',
+    stops: [[-99, "#fde725"], [1, "#5ec962"], [2, "#21918c"], [5, "#3b528b"], [10, "#440154"]],
+    format: (s) => signed(s.dDepth24 ?? null, '"'),
+    help: "Change in snow depth over the last 24 hours, from live hourly readings. Hourly sensors are noisy, so treat ±1\" as no change.",
+  },
   dDepth3: {
     label: "New snow (3 days)",
     short: "3-day",

@@ -15,6 +15,10 @@ export type Station = {
   tmin3: number | null;
   asof: string | null;
   stale: boolean;
+  /** Only present after live hourly readings load. */
+  dDepth24?: number | null;
+  /** Latest hourly reading, station local time ("2026-12-12 18:00"). Only present after live readings load. */
+  at?: string | null;
 };
 
 export type Hub = { id: string; name: string; lat: number; lon: number; drive: Record<string, number> };
@@ -30,7 +34,7 @@ export type Series = {
   median: { swe: (number | null)[] };
 };
 
-export type MetricKey = "depth" | "dDepth3" | "pctMed";
+export type MetricKey = "depth" | "dDepth24" | "dDepth3" | "pctMed";
 
 /** A station plus its drive time from the selected hub. */
 export type Reachable = Station & { hrs: number };

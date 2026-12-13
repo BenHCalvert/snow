@@ -6,7 +6,8 @@
 (see the [roadmap](docs/PRODUCT.md#roadmap)).*
 
 A map of every SNOTEL snow station in the western US, filtered by how far you're willing to drive and
-ranked by snow depth, new snow, or percent of normal. Data refreshes every 3 hours from the NRCS.
+ranked by snow depth, new snow, or percent of normal. A daily snapshot is rebuilt every few hours, and the page tops it
+up with live hourly readings from the NRCS when you open it or tap Refresh, so storm totals are current to the hour.
 
 **Live site:** https://benhcalvert.github.io/snow/ · **Example:** [4 hours from Boise, ranked by % of normal](https://benhcalvert.github.io/snow/?from=boise&hours=4&metric=pctMed)
 
@@ -35,10 +36,14 @@ This project is a case study in going from a personal pain point to a scoped, sh
 
 ```
 NRCS AWDB API ──(every 3 h, GitHub Actions)──▶ pipeline/build_data.py ──▶ static JSON ──▶ React + MapLibre site (GitHub Pages)
+NRCS AWDB API ──(hourly values, fetched in the browser on open and on Refresh)──────────────▲
 OSRM router ──(one-time)──▶ pipeline/build_drive_times.py ──▶ drive times from 15 hub cities (committed)
 ```
 
 - **No backend, $0 to run.** A scheduled GitHub Action fetches data for ~840 stations, writes JSON, and deploys.
+  GitHub often runs scheduled jobs late, so the snapshot can be many hours old; the browser fills the gap by pulling
+  hourly depth and SWE for the stations in range straight from the NRCS API (which allows cross-origin requests).
+  That is also where the "New snow (24 hr)" metric comes from.
 - **Drive times are precomputed** from 15 mountain-west cities, so the live site never depends on a routing service.
 - **Data quality is handled explicitly:** stale stations fade out, sensor noise is explained in the UI, and the metric
   logic is unit-tested (`pipeline/tests`).
@@ -49,7 +54,8 @@ OSRM router ──(one-time)──▶ pipeline/build_drive_times.py ──▶ dr
 python3 pipeline/build_data.py                 # ~5 min; writes web/public/data/
 # (optional, slow) python3 pipeline/build_drive_times.py   # rebuild drive times
 cd web && npm install && npm run dev           # http://localhost:5173
-python3 -m unittest discover -s pipeline/tests # tests
+python3 -m unittest discover -s pipeline/tests # pipeline tests
+cd web && npm test                             # front-end tests (live hourly data logic)
 ```
 
 Tip: `python3 pipeline/build_data.py --states ID,OR` builds a smaller dataset in under a minute.

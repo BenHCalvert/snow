@@ -1,11 +1,15 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import SnowMap from "./components/SnowMap";
 import SiteDetail from "./components/SiteDetail";
 import { METRICS, colorFor, rankValue } from "./metrics";
+import { applyLive, fetchLive, freshness, type Live } from "./live";
 import type { Hub, Meta, MetricKey, Reachable, Station } from "./types";
 
 // State lives in the URL so any view can be shared: ?from=boise&hours=3&metric=pctMed&site=637:ID:SNTL
 const params = new URLSearchParams(location.search);
+const isMetric = (m: string | null): m is MetricKey => m != null && Object.prototype.hasOwnProperty.call(METRICS, m);
+const localDate = (d = new Date()) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 export default function App() {
   const [stations, setStations] = useState<Station[]>([]);
@@ -14,8 +18,13 @@ export default function App() {
   const [error, setError] = useState(false);
   const [hubId, setHubId] = useState(params.get("from") ?? "boise");
   const [hours, setHours] = useState(Number(params.get("hours") ?? 4));
-  const [metric, setMetric] = useState<MetricKey>((params.get("metric") as MetricKey) ?? "depth");
+  const [metric, setMetric] = useState<MetricKey>(isMetric(params.get("metric")) ? (params.get("metric") as MetricKey) : "depth");
   const [selected, setSelected] = useState<string | null>(params.get("site"));
+  const [live, setLive] = useState<Record<string, Live>>({});
+  const [failed, setFailed] = useState<Set<string>>(new Set()); // triplets whose last fetch failed
+  const [pending, setPending] = useState(0); // live requests in flight
+  const [now, setNow] = useState(Date.now());
+  const requested = useRef(new Set<string>()); // triplets fetched or in flight, so range changes only fetch new ones
 
   useEffect(() => {
     const get = (f: string) => fetch(`./data/${f}`).then((r) => (r.ok ? r.json() : Promise.reject(f)));
@@ -30,15 +39,63 @@ export default function App() {
     history.replaceState(null, "", `?${p}`);
   }, [hubId, hours, metric, selected]);
 
+  // Keep the "updated X ago" label current.
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(id);
+  }, []);
+
   const hub = hubs.find((h) => h.id === hubId) ?? hubs[0];
+  const inRange = useMemo(
+    () => (hub ? stations.filter((s) => hub.drive[s.t] != null && hub.drive[s.t] <= hours).map((s) => s.t) : []),
+    [stations, hub, hours],
+  );
+
+  const loadLive = useCallback(async (triplets: string[]) => {
+    if (!triplets.length) return;
+    triplets.forEach((t) => requested.current.add(t));
+    setPending((n) => n + 1);
+    const { data, failed: bad } = await fetchLive(triplets);
+    bad.forEach((t) => requested.current.delete(t)); // let a later range change or Retry try again
+    setLive((prev) => ({ ...prev, ...data }));
+    setFailed((prev) => {
+      const next = new Set(prev);
+      triplets.forEach((t) => next.delete(t));
+      bad.forEach((t) => next.add(t));
+      return next;
+    });
+    setPending((n) => n - 1);
+    setNow(Date.now());
+  }, []);
+
+  // Pull live hourly readings for stations that come into range (on open, and when the hub or drive time changes).
+  // Debounced so dragging the slider sends one request, not one per step.
+  useEffect(() => {
+    const id = setTimeout(() => loadLive(inRange.filter((t) => !requested.current.has(t))), 400);
+    return () => clearTimeout(id);
+  }, [inRange, loadLive]);
+
+  const today = localDate(new Date(now)); // advances past midnight with the label's clock
+  const merged = useMemo(() => stations.map((s) => applyLive(s, live[s.t], today)), [stations, live, today]);
+
   const reachable: Reachable[] = useMemo(() => {
     if (!hub) return [];
-    return stations
+    return merged
       .filter((s) => hub.drive[s.t] != null && hub.drive[s.t] <= hours)
       .map((s) => ({ ...s, hrs: hub.drive[s.t] }))
       .sort((a, b) => rankValue(metric, b) - rankValue(metric, a) || a.hrs - b.hrs);
-  }, [stations, hub, hours, metric]);
+  }, [merged, hub, hours, metric]);
   const sel = reachable.find((s) => s.t === selected) ?? null;
+
+  // The oldest live fetch among stations in range is what the label can honestly claim.
+  const liveTimes = inRange.map((t) => live[t]?.fetched).filter((v): v is number => v != null);
+  const liveAt = liveTimes.length ? Math.min(...liveTimes) : null;
+  const snapAt = meta ? Date.parse(meta.built) : null;
+  const fresh = freshness({
+    loading: pending > 0, inRange: inRange.length, failedInRange: inRange.filter((t) => failed.has(t)).length,
+    liveAt, snapAt, now,
+  });
+  const busy = pending > 0 || inRange.length === 0;
 
   if (error) return <div className="empty">Couldn't load snow data. Try refreshing in a minute.</div>;
   if (!hub) return <div className="empty">Loading snow data…</div>;
@@ -48,6 +105,15 @@ export default function App() {
       <aside className="panel">
         <header className="brand">
           <h1>❄️ Snow Within Reach</h1>
+          <div className="freshness">
+            <span className={fresh.tone}>{fresh.text}</span>
+            {/* aria-disabled, not disabled, so keyboard focus isn't dropped while loading */}
+            <button className="refresh" aria-disabled={busy} onClick={() => !busy && loadLive(inRange)}>
+              {fresh.retry ? "Retry" : "Refresh"}
+            </button>
+          </div>
+          {/* Announce state changes only; the visible label ticks every minute. */}
+          <p className="sr-only" role="status">{fresh.status}</p>
         </header>
 
         <div className="controls">
@@ -97,8 +163,9 @@ export default function App() {
         )}
 
         <footer className="muted small">
-          Data: NRCS SNOTEL{meta && <> · updated {new Date(meta.built).toLocaleString()}</>}. Drive times assume
-          summer roads, so check closures before you go. Faded dots haven't reported in 2+ days.
+          Data: NRCS SNOTEL. Daily snapshot built {meta ? new Date(meta.built).toLocaleString() : "–"}, topped up with
+          live hourly readings when you open the page or tap Refresh. Drive times assume summer roads, so check
+          closures before you go. Faded dots haven't reported in 2+ days.
         </footer>
       </aside>
 
