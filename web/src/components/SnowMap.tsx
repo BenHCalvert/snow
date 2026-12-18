@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import maplibregl, { GeoJSONSource, Map as MlMap } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
 import type { Hub, MetricKey, Reachable } from "../types";
@@ -24,9 +24,18 @@ export default function SnowMap({ hub, sites, metric, selected, onSelect }: Prop
   const ready = useRef(false);
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
+  const [noMap, setNoMap] = useState(false);
 
   useEffect(() => {
-    const m = new maplibregl.Map({ container: el.current!, style: STYLE, center: [hub.lon, hub.lat], zoom: 6, attributionControl: false });
+    let m: MlMap;
+    try {
+      m = new maplibregl.Map({ container: el.current!, style: STYLE, center: [hub.lon, hub.lat], zoom: 6, attributionControl: false });
+    } catch (e) {
+      // No WebGL (turned off, old GPU, some headless browsers): keep the list and details working without the map.
+      console.warn("Map unavailable", e);
+      setNoMap(true);
+      return;
+    }
     m.addControl(new maplibregl.AttributionControl({ compact: true }), "bottom-right");
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     m.on("load", () => {
@@ -122,5 +131,9 @@ export default function SnowMap({ hub, sites, metric, selected, onSelect }: Prop
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hub.id, sites.length]);
 
-  return <div ref={el} className="map" aria-label="Map of SNOTEL sites" />;
+  return (
+    <div ref={el} className="map" aria-label="Map of SNOTEL sites">
+      {noMap && <p className="map-off muted">The map needs WebGL, which this browser has turned off. The list still works.</p>}
+    </div>
+  );
 }

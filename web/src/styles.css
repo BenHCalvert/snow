@@ -101,3 +101,4 @@ footer { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); 
 .forecast details { margin: 8px 0 4px; }
 .forecast summary { cursor: pointer; color: var(--accent); }
 .forecast details p { margin: 6px 0 !important; }
+.map-off { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; padding: 24px; text-align: center; font-size: 13px; }
