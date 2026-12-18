@@ -62,6 +62,8 @@ Open-Meteo (latest run, on Refresh) ─▶ snow-engine (same Rust code, compiled
 `engine/` is a small Rust crate that does all the forecast math, with one tested implementation used in two places:
 natively in the scheduled job, and as WebAssembly in the browser.
 
+![Ranked by forecast snow; Galena Summit's 7-day blended forecast with model spread; which models have verified best there](docs/img/forecast.png)
+
 1. **Eight models, one station at a time.** Hourly precipitation and temperature from HRRR, RRFS, NBM, ECMWF IFS,
    ECMWF AIFS, GFS, ICON, and GEM via [Open-Meteo](https://open-meteo.com/), downscaled to each station's elevation.
 2. **Snow from water.** Each hour's precipitation becomes snow with a temperature-based snow ratio (8:1 near freezing,
