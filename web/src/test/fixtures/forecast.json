@@ -193,32 +193,47 @@
         "mae": 0.025
       },
       {
-        "name": "power-4",
-        "n": 21,
-        "mae": 0.021
-      },
-      {
-        "name": "power-8",
-        "n": 21,
-        "mae": 0.021
-      },
-      {
-        "name": "power-4-shrink-4",
-        "n": 21,
-        "mae": 0.019
-      },
-      {
         "name": "power-8-shrink-4",
         "n": 21,
+        "mae": 0.018
+      },
+      {
+        "name": "regional",
+        "n": 21,
+        "mae": 0.022
+      },
+      {
+        "name": "regional-no-bias",
+        "n": 21,
+        "mae": 0.021
+      },
+      {
+        "name": "regional-no-bias-power-4",
+        "n": 21,
         "mae": 0.019
       },
       {
-        "name": "power-8-eps-0.01-shrink-4",
+        "name": "regional-no-bias-power-8",
         "n": 21,
-        "mae": 0.023
+        "mae": 0.018
+      },
+      {
+        "name": "regional-no-bias-power-8-shrink-24",
+        "n": 21,
+        "mae": 0.019
+      },
+      {
+        "name": "regional-no-bias-power-16",
+        "n": 21,
+        "mae": 0.022
       },
       {
         "name": "pick-best-so-far",
+        "n": 21,
+        "mae": 0.03
+      },
+      {
+        "name": "pick-regional-best-so-far",
         "n": 21,
         "mae": 0.03
       }

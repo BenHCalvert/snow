@@ -50,11 +50,13 @@ pub struct Config {
     pub shrink: f64,
     /// Baseline for evaluation only: all weight on the model with the lowest error so far.
     pub pick_best: bool,
+    /// Shrink each station toward the regional record (all stations pooled) instead of the hand-set priors.
+    pub regional: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { bias_correct: true, power: 2.0, eps: EPS, shrink: SHRINK, pick_best: false }
+        Config { bias_correct: true, power: 2.0, eps: EPS, shrink: SHRINK, pick_best: false, regional: false }
     }
 }
 
@@ -86,9 +88,21 @@ pub fn lead_weights(skill: &Skill, lead: usize) -> BTreeMap<String, f64> {
     lead_weights_with(skill, lead, &Config::default())
 }
 
+/// Weights shrunk toward the hand-set lead-time priors.
 pub fn lead_weights_with(skill: &Skill, lead: usize, cfg: &Config) -> BTreeMap<String, f64> {
+    let p: BTreeMap<String, f64> = MODELS.iter().map(|m| (m.id.to_string(), prior(m.id, lead as i64))).collect();
+    lead_weights_prior(skill, lead, cfg, &p)
+}
+
+/// Weights shrunk toward any prior (e.g. the regional record's weights). Models missing from `p` get none.
+pub fn lead_weights_prior(
+    skill: &Skill,
+    lead: usize,
+    cfg: &Config,
+    p: &BTreeMap<String, f64>,
+) -> BTreeMap<String, f64> {
     let g = graded_lead(lead);
-    let p: BTreeMap<&str, f64> = MODELS.iter().map(|m| (m.id, prior(m.id, lead as i64))).collect();
+    let p: BTreeMap<&str, f64> = MODELS.iter().map(|m| (m.id, p.get(m.id).copied().unwrap_or(0.0))).collect();
     let graded: Vec<(&str, &Stat)> = MODELS.iter().filter_map(|m| stat(skill, m.id, g).map(|s| (m.id, s))).collect();
     if cfg.pick_best {
         let best =
@@ -150,6 +164,16 @@ impl Params {
         Params { w, k, dt }
     }
 
+    /// Weights from a station's record, shrunk toward the regional record's weights when `regional` is given
+    /// (partial pooling), or toward the hand-set priors otherwise.
+    pub fn from_skill_with(skill: &Skill, cfg: Config, regional: Option<&Skill>) -> Params {
+        let mut p = Params::from_skill(skill, cfg);
+        if let Some(r) = regional {
+            p.w = (0..LEADS).map(|l| lead_weights_prior(skill, l, &cfg, &lead_weights_with(r, l, &cfg))).collect();
+        }
+        p
+    }
+
     /// Prior weights only: what a station with no verification history gets.
     pub fn priors() -> Params {
         Params::from_skill(&Skill::new(), Config::default())
@@ -206,6 +230,23 @@ mod tests {
         assert!(ratio(&small) > 1.1);
         assert!(ratio(&big) > ratio(&small) + 0.3);
         assert!(ratio(&big) < 2.8); // never all the way to the raw inverse-error ratio (2.8)
+    }
+
+    #[test]
+    fn stations_shrink_toward_the_regional_record_when_pooled() {
+        // Region-wide, AIFS is clearly best at lead 1. A station with a short, noisy record leans toward that.
+        let region = skill(&[
+            ("ecmwf_aifs025_single", 1, stat(3000, 0.23, 0.8)),
+            ("ncep_hrrr_conus", 1, stat(3000, 0.30, 1.06)),
+        ]);
+        let station =
+            skill(&[("ecmwf_aifs025_single", 1, stat(3, 0.30, 1.0)), ("ncep_hrrr_conus", 1, stat(3, 0.28, 1.0))]);
+        let cfg = Config { power: 8.0, ..Default::default() };
+        let pooled = Params::from_skill_with(&station, cfg, Some(&region));
+        let alone = Params::from_skill_with(&station, cfg, None);
+        assert!(pooled.weight("ecmwf_aifs025_single", 1) > pooled.weight("ncep_hrrr_conus", 1));
+        assert!(alone.weight("ecmwf_aifs025_single", 1) < alone.weight("ncep_hrrr_conus", 1));
+        assert_eq!(Params::from_skill_with(&station, cfg, None), Params::from_skill(&station, cfg));
     }
 
     #[test]

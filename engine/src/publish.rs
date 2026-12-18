@@ -7,12 +7,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::blend::{blend, round1, Blend, Context};
-use crate::eval::{score_points, score_variant, variants, walk_forward, BlendScore, Point, VariantScore};
+use crate::eval::{
+    score_points, score_variant, variants, walk_forward_all, BlendScore, Point, StationRecord, VariantScore,
+};
 use crate::hourly::{forecast_from_open_meteo, history_from_open_meteo, Hourly};
 use crate::model::{Model, MODELS};
-use crate::obs::{observed, ObsInput};
+use crate::obs::{observed, ObsDay, ObsInput};
 use crate::time::{date_string, local_day, parse_utc, utc_string, HOUR};
-use crate::verify::{history_days, score, Skill, Stat};
+use crate::verify::{history_days, score, History, Skill};
 use crate::weights::{graded_lead, Config, Params, MAX_GRADED_LEAD};
 
 pub const ATTRIBUTION: &str = "Weather data by Open-Meteo.com (CC BY 4.0); observations from USDA NRCS SNOTEL";
@@ -151,40 +153,42 @@ fn r3(x: f64) -> f64 {
     (x * 1000.0).round() / 1000.0
 }
 
-struct StationResult {
-    detail: Detail,
+/// A station after parsing and grading, before weighting (which needs every station's record).
+struct Prepared<'a> {
+    input: &'a StationInput,
+    off: i64,
+    today: i64,
+    hourly: Hourly,
+    obs: BTreeMap<i64, ObsDay>,
+    hist: History,
     skill: Skill,
-    points: Vec<Point>,
     /// A non-fatal problem, e.g. unusable verification history (the station falls back to prior weights).
     warning: Option<String>,
-    /// Each tuning variant's walk-forward points, aligned with `points`' days.
-    variant_points: Vec<Vec<Point>>,
 }
 
-fn build_station(s: &StationInput, now: i64, window_days: i64, cfg: Config) -> Result<StationResult, String> {
+fn prepare(s: &StationInput, now: i64, window_days: i64) -> Result<Prepared<'_>, String> {
     let off = s.offset_h * HOUR;
     let fc = s.forecast.as_ref().ok_or("no forecast")?;
     let hourly = forecast_from_open_meteo(fc, off)?;
     let today = local_day(now, off);
-    let (start, end) = (today - window_days, today - 1);
-
     let obs = s.obs.as_ref().map(observed).unwrap_or_default();
     let (hist, warning) = match s.history.as_ref().map(|h| history_from_open_meteo(h, off, MAX_GRADED_LEAD)) {
         Some(Ok(h)) => (history_days(&h, off), None),
         Some(Err(e)) => (Default::default(), Some(format!("history unusable, using prior weights: {e}"))),
         None => (Default::default(), None),
     };
-    let skill = score(&obs, &hist, |d| d >= start && d <= end);
-    let params = Params::from_skill(&skill, cfg);
-    let points = walk_forward(&obs, &hist, start, end, cfg);
-    let variant_points = variants().into_iter().map(|(_, v)| walk_forward(&obs, &hist, start, end, v)).collect();
-    let ctx = Context { offset: off, prev: obs.get(&(today - 1)).copied(), recent: s.recent };
-    let b = blend(&hourly, &params, &ctx, now, &[]);
+    let skill = score(&obs, &hist, |d| d >= today - window_days && d < today);
+    Ok(Prepared { input: s, off, today, hourly, obs, hist, skill, warning })
+}
 
-    let stat = |id: &str, lead: u8| skill.get(id).and_then(|m| m.get(&lead)).copied().unwrap_or_default();
+fn finish(p: Prepared, now: i64, window_days: i64, cfg: Config, regional: Option<&Skill>) -> Detail {
+    let params = Params::from_skill_with(&p.skill, cfg, regional);
+    let ctx = Context { offset: p.off, prev: p.obs.get(&(p.today - 1)).copied(), recent: p.input.recent };
+    let b = blend(&p.hourly, &params, &ctx, now, &[]);
+    let stat = |id: &str, lead: u8| p.skill.get(id).and_then(|m| m.get(&lead)).copied().unwrap_or_default();
     let mut board: Vec<BoardRow> = MODELS
         .iter()
-        .filter(|m| hourly.m.contains_key(m.id) || stat(m.id, 1).n > 0)
+        .filter(|m| p.hourly.m.contains_key(m.id) || stat(m.id, 1).n > 0)
         .map(|m| {
             let s1 = stat(m.id, 1);
             let s3 = stat(m.id, 3);
@@ -203,67 +207,73 @@ fn build_station(s: &StationInput, now: i64, window_days: i64, cfg: Config) -> R
         })
         .collect();
     board.sort_by(|a, b| b.w1.total_cmp(&a.w1));
-    let graded_days = (start..=end).filter(|d| obs.get(d).and_then(|o| o.precip).is_some()).count() as u32;
+    let (start, end) = (p.today - window_days, p.today - 1);
+    let graded_days = (start..=end).filter(|d| p.obs.get(d).and_then(|o| o.precip).is_some()).count() as u32;
     let graded =
         (graded_days > 0).then(|| Graded { from: date_string(start), to: date_string(end), days: graded_days });
-
-    Ok(StationResult {
-        detail: Detail {
-            t: s.t.clone(),
-            name: s.name.clone(),
-            built: now,
-            ctx,
-            params,
-            hourly,
-            blend: b,
-            board,
-            graded,
-        },
-        skill,
-        points,
-        warning,
-        variant_points,
-    })
+    Detail {
+        t: p.input.t.clone(),
+        name: p.input.name.clone(),
+        built: now,
+        ctx,
+        params,
+        hourly: p.hourly,
+        blend: b,
+        board,
+        graded,
+    }
 }
 
 /// Build the index and every station's detail. Stations that fail are listed in `failed`, never fatal.
+///
+/// Two passes: grade every station, pool the records into a regional one, then weight each station (shrunk
+/// toward the regional record when the config pools) and blend.
 pub fn build(input: &BuildInput) -> Result<(Index, Vec<Detail>), String> {
     let now = parse_utc(&input.built).ok_or("bad built time")?;
-    let cfg = Config { bias_correct: input.bias_correct, ..Default::default() };
-    let n_variants = variants().len();
-    let mut variant_points: Vec<Vec<Point>> = vec![Vec::new(); n_variants];
-    let mut details = Vec::new();
+    let cfg = Config { bias_correct: input.bias_correct && Config::default().bias_correct, ..Default::default() };
     let mut failed = BTreeMap::new();
     let mut warnings = BTreeMap::new();
-    let mut pooled: BTreeMap<String, (Stat, Stat, u32)> = BTreeMap::new();
-    let mut points = Vec::new();
-    let mut window: Option<Graded> = None;
+    let mut prepared = Vec::new();
     for s in &input.stations {
-        match build_station(s, now, input.window_days, cfg) {
-            Ok(r) => {
-                for (id, leads) in &r.skill {
-                    let e = pooled.entry(id.clone()).or_default();
-                    e.0.merge(&leads.get(&1).copied().unwrap_or_default());
-                    e.1.merge(&leads.get(&graded_lead(3)).copied().unwrap_or_default());
+        match prepare(s, now, input.window_days) {
+            Ok(p) => {
+                if let Some(w) = &p.warning {
+                    warnings.insert(s.t.clone(), w.clone());
                 }
-                if let Some(top) = r.detail.board.first().filter(|row| row.n > 0) {
-                    pooled.entry(top.id.clone()).or_default().2 += 1;
-                }
-                points.extend(r.points);
-                for (all, v) in variant_points.iter_mut().zip(r.variant_points) {
-                    all.extend(v);
-                }
-                if let Some(w) = r.warning {
-                    warnings.insert(s.t.clone(), w);
-                }
-                if window.is_none() {
-                    window = r.detail.graded.clone();
-                }
-                details.push(r.detail);
+                prepared.push(p);
             }
             Err(e) => {
                 failed.insert(s.t.clone(), e);
             }
+        }
+    }
+    let mut region = Skill::new();
+    for p in &prepared {
+        for (id, leads) in &p.skill {
+            for (lead, st) in leads {
+                region.entry(id.clone()).or_default().entry(*lead).or_default().merge(st);
+            }
+        }
+    }
+
+    // Walk-forward scoring of the published config and each tuning variant, all on the same station-days.
+    let records: Vec<StationRecord> = prepared
+        .iter()
+        .map(|p| StationRecord { obs: &p.obs, hist: &p.hist, start: p.today - input.window_days, end: p.today - 1 })
+        .collect();
+    let flat = |v: Vec<Vec<Point>>| v.into_iter().flatten().collect::<Vec<Point>>();
+    let points = flat(walk_forward_all(&records, cfg));
+    let variant_points: Vec<Vec<Point>> =
+        variants().into_iter().map(|(_, v)| flat(walk_forward_all(&records, v))).collect();
+    drop(records);
+
+    let regional = cfg.regional.then_some(&region);
+    let details: Vec<Detail> = prepared.into_iter().map(|p| finish(p, now, input.window_days, cfg, regional)).collect();
+    let window = details.iter().find_map(|d| d.graded.clone());
+    let mut top_at: BTreeMap<String, u32> = BTreeMap::new();
+    for d in &details {
+        if let Some(top) = d.board.first().filter(|row| row.n > 0) {
+            *top_at.entry(top.id.clone()).or_default() += 1;
         }
     }
     let sites = details
@@ -283,17 +293,19 @@ pub fn build(input: &BuildInput) -> Result<(Index, Vec<Detail>), String> {
             )
         })
         .collect();
-    let mut models: Vec<PooledRow> = pooled
-        .into_iter()
-        .filter(|(_, (s1, s3, _))| s1.n > 0 || s3.n > 0)
-        .map(|(id, (s1, s3, top_at))| PooledRow {
-            id,
+    let lead_stat = |id: &str, lead: u8| region.get(id).and_then(|m| m.get(&lead)).copied().unwrap_or_default();
+    let mut models: Vec<PooledRow> = MODELS
+        .iter()
+        .map(|m| (m.id, lead_stat(m.id, 1), lead_stat(m.id, graded_lead(3))))
+        .filter(|(_, s1, s3)| s1.n > 0 || s3.n > 0)
+        .map(|(id, s1, s3)| PooledRow {
+            id: id.to_string(),
             n: s1.n,
             mae: s1.mae().map(r3),
             bias: s1.bias().map(r3),
             n3: s3.n,
             mae3: s3.mae().map(r3),
-            top_at,
+            top_at: top_at.get(id).copied().unwrap_or(0),
         })
         .collect();
     models.sort_by(|a, b| a.mae.unwrap_or(f64::MAX).total_cmp(&b.mae.unwrap_or(f64::MAX)));

@@ -10,8 +10,8 @@ use serde::Serialize;
 
 use crate::model::MODELS;
 use crate::obs::ObsDay;
-use crate::verify::{score, History, WET};
-use crate::weights::{bias_factor, lead_weights_with, Config};
+use crate::verify::{score, History, Skill, WET};
+use crate::weights::{bias_factor, lead_weights_prior, lead_weights_with, Config};
 
 /// One graded station-day at lead 1.
 #[derive(Debug, Clone, PartialEq)]
@@ -21,34 +21,92 @@ pub struct Point {
     pub models: BTreeMap<String, f64>,
 }
 
-/// Walk forward through `days` (ascending), blending each day's lead-1 forecasts with what was known before it.
-pub fn walk_forward(obs: &BTreeMap<i64, ObsDay>, hist: &History, start: i64, end: i64, cfg: Config) -> Vec<Point> {
-    let Some(lead1) = hist.get(&1) else { return vec![] };
-    let only_lead1: History = BTreeMap::from([(1, lead1.clone())]);
-    let mut out = Vec::new();
-    for d in start..=end {
-        let Some(o) = obs.get(&d).and_then(|o| o.precip) else { continue };
-        let fcs: BTreeMap<String, f64> = lead1
-            .iter()
-            .filter_map(|(id, days)| days.get(&d).and_then(|x| x.precip).map(|p| (id.clone(), p)))
-            .collect();
-        if fcs.is_empty() {
-            continue;
-        }
-        let skill = score(obs, &only_lead1, |x| x >= start && x < d);
-        let w = lead_weights_with(&skill, 1, &cfg);
-        let (mut s, mut tw) = (0.0, 0.0);
-        for (id, p) in &fcs {
-            let wi = w.get(id).copied().unwrap_or(0.0);
-            let k = if cfg.bias_correct && !cfg.pick_best { bias_factor(&skill, id, 1) } else { 1.0 };
-            s += wi * k * p;
-            tw += wi;
-        }
-        if tw > 0.0 {
-            out.push(Point { obs: o, blend: s / tw, models: fcs });
+/// A station's graded record, ready for a walk-forward pass.
+pub struct StationRecord<'a> {
+    pub obs: &'a BTreeMap<i64, ObsDay>,
+    pub hist: &'a History,
+    /// First and last day (inclusive) of the station's window.
+    pub start: i64,
+    pub end: i64,
+}
+
+/// Lead-1 grading contributed by each single day: day -> model -> stats.
+fn day_stats(r: &StationRecord) -> BTreeMap<i64, Skill> {
+    let mut out: BTreeMap<i64, Skill> = BTreeMap::new();
+    let Some(lead1) = r.hist.get(&1) else { return out };
+    let only: History = BTreeMap::from([(1, lead1.clone())]);
+    for d in r.start..=r.end {
+        let s = score(r.obs, &only, |x| x == d);
+        if s.values().any(|m| m.values().any(|st| st.n > 0 || st.t_n > 0)) {
+            out.insert(d, s);
         }
     }
     out
+}
+
+fn add(into: &mut Skill, from: &Skill) {
+    for (id, leads) in from {
+        for (lead, st) in leads {
+            into.entry(id.clone()).or_default().entry(*lead).or_default().merge(st);
+        }
+    }
+}
+
+/// Walk forward through every station's window together, blending each day's lead-1 forecasts with weights
+/// learned only from earlier days. With `cfg.regional`, the regional record is pooled from earlier days too.
+pub fn walk_forward_all(stations: &[StationRecord], cfg: Config) -> Vec<Vec<Point>> {
+    let contrib: Vec<BTreeMap<i64, Skill>> = stations.iter().map(day_stats).collect();
+    let (Some(first), Some(last)) = (stations.iter().map(|s| s.start).min(), stations.iter().map(|s| s.end).max())
+    else {
+        return vec![];
+    };
+    let mut own: Vec<Skill> = vec![Skill::new(); stations.len()];
+    let mut region = Skill::new();
+    let mut out: Vec<Vec<Point>> = vec![Vec::new(); stations.len()];
+    for d in first..=last {
+        let regional_w = cfg.regional.then(|| lead_weights_with(&region, 1, &cfg));
+        for (i, r) in stations.iter().enumerate() {
+            if d < r.start || d > r.end {
+                continue;
+            }
+            let Some(o) = r.obs.get(&d).and_then(|o| o.precip) else { continue };
+            let Some(lead1) = r.hist.get(&1) else { continue };
+            let fcs: BTreeMap<String, f64> = lead1
+                .iter()
+                .filter_map(|(id, days)| days.get(&d).and_then(|x| x.precip).map(|p| (id.clone(), p)))
+                .collect();
+            if fcs.is_empty() {
+                continue;
+            }
+            let w = match (&regional_w, cfg.pick_best) {
+                (Some(rw), false) => lead_weights_prior(&own[i], 1, &cfg, rw),
+                (Some(rw), true) => rw.clone(), // pick the regionally best model
+                (None, _) => lead_weights_with(&own[i], 1, &cfg),
+            };
+            let (mut s, mut tw) = (0.0, 0.0);
+            for (id, p) in &fcs {
+                let wi = w.get(id).copied().unwrap_or(0.0);
+                let k = if cfg.bias_correct && !cfg.pick_best { bias_factor(&own[i], id, 1) } else { 1.0 };
+                s += wi * k * p;
+                tw += wi;
+            }
+            if tw > 0.0 {
+                out[i].push(Point { obs: o, blend: s / tw, models: fcs });
+            }
+        }
+        for (i, c) in contrib.iter().enumerate() {
+            if let Some(day) = c.get(&d) {
+                add(&mut own[i], day);
+                add(&mut region, day);
+            }
+        }
+    }
+    out
+}
+
+/// Walk forward through one station's window.
+pub fn walk_forward(obs: &BTreeMap<i64, ObsDay>, hist: &History, start: i64, end: i64, cfg: Config) -> Vec<Point> {
+    walk_forward_all(&[StationRecord { obs, hist, start, end }], cfg).pop().unwrap_or_default()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -77,16 +135,20 @@ pub struct BlendScore {
 /// by evidence. "pick-best" is the honest single-model baseline: the lowest-error model *so far*, not in hindsight.
 pub fn variants() -> Vec<(&'static str, Config)> {
     let d = Config::default();
+    let pooled = Config { regional: true, bias_correct: false, ..d };
     vec![
         ("default", d),
         ("no-bias-correction", Config { bias_correct: false, ..d }),
         ("priors-only", Config { shrink: 1e12, ..d }),
-        ("power-4", Config { power: 4.0, ..d }),
-        ("power-8", Config { power: 8.0, ..d }),
-        ("power-4-shrink-4", Config { power: 4.0, shrink: 4.0, ..d }),
-        ("power-8-shrink-4", Config { power: 8.0, shrink: 4.0, ..d }),
-        ("power-8-eps-0.01-shrink-4", Config { power: 8.0, shrink: 4.0, eps: 0.01, ..d }),
+        ("power-8-shrink-4", Config { power: 8.0, shrink: 4.0, bias_correct: false, ..d }),
+        ("regional", Config { regional: true, ..d }),
+        ("regional-no-bias", pooled),
+        ("regional-no-bias-power-4", Config { power: 4.0, ..pooled }),
+        ("regional-no-bias-power-8", Config { power: 8.0, ..pooled }),
+        ("regional-no-bias-power-8-shrink-24", Config { power: 8.0, shrink: 24.0, ..pooled }),
+        ("regional-no-bias-power-16", Config { power: 16.0, ..pooled }),
         ("pick-best-so-far", Config { pick_best: true, ..d }),
+        ("pick-regional-best-so-far", Config { pick_best: true, regional: true, ..d }),
     ]
 }
 
