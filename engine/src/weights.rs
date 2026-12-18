@@ -11,7 +11,8 @@
 //!
 //! Partial pooling: the prior P is the *regional* record (every station pooled, itself shrunk toward hand-set
 //! lead-time priors), so a station with a short record leans on what has worked across Idaho. With no history
-//! anywhere, the weights are exactly the hand-set priors. Ungraded models keep their prior share.
+//! anywhere, the weights are exactly the hand-set priors. A model with no record at one lead borrows its nearest
+//! lead's record; one with no record at all keeps its prior share.
 //!
 //! The defaults were chosen by walk-forward evidence on 87 Idaho stations (see `eval::variants` and
 //! docs/DECISIONS.md #14): model errors at a gauge are highly correlated, so flat weights barely beat the average
@@ -87,8 +88,17 @@ pub fn graded_lead(lead: usize) -> u8 {
     (lead as u8).clamp(1, MAX_GRADED_LEAD)
 }
 
+/// A model's record at a lead day, or at the nearest lead it has one (GFS has no next-day record of its own because
+/// it copies HRRR then, so its day-2 record stands in rather than leaving it on a hand-set prior).
 fn stat<'a>(skill: &'a Skill, id: &str, lead: u8) -> Option<&'a Stat> {
-    skill.get(id).and_then(|m| m.get(&lead)).filter(|s| s.n > 0)
+    let m = skill.get(id)?;
+    (0..MAX_GRADED_LEAD).find_map(|d| {
+        [lead.checked_sub(d), lead.checked_add(d)]
+            .into_iter()
+            .flatten()
+            .filter(|l| (1..=MAX_GRADED_LEAD).contains(l))
+            .find_map(|l| m.get(&l).filter(|s| s.n > 0))
+    })
 }
 
 /// Weights for one lead day, over every model in the table, with the default tuning.
@@ -259,6 +269,18 @@ mod tests {
         assert!(pooled.weight("ecmwf_aifs025_single", 1) > pooled.weight("ncep_hrrr_conus", 1));
         assert!(alone.weight("ecmwf_aifs025_single", 1) < alone.weight("ncep_hrrr_conus", 1));
         assert_eq!(Params::from_skill_with(&station, cfg, None), Params::from_skill(&station, cfg));
+    }
+
+    #[test]
+    fn a_model_without_a_record_at_a_lead_borrows_its_nearest_one() {
+        // GFS has no next-day record (it copies HRRR then) but a poor day-2 record: it shouldn't keep its prior.
+        let s = skill(&[
+            ("gfs_seamless", 2, stat(40, 0.35, 1.0)),
+            ("ecmwf_ifs025", 1, stat(40, 0.20, 1.0)),
+            ("icon_seamless", 1, stat(40, 0.22, 1.0)),
+        ]);
+        let w = lead_weights(&s, 1);
+        assert!(w["gfs_seamless"] < Params::priors().weight("gfs_seamless", 1) / 2.0, "{w:?}");
     }
 
     #[test]
