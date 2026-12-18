@@ -64,8 +64,9 @@ natively in the scheduled job, and as WebAssembly in the browser.
 
 ![Ranked by forecast snow; Galena Summit's 7-day blended forecast with model spread; which models have verified best there](docs/img/forecast.png)
 
-1. **Eight models, one station at a time.** Hourly precipitation and temperature from HRRR, RRFS, NBM, ECMWF IFS,
-   ECMWF AIFS, GFS, ICON, and GEM via [Open-Meteo](https://open-meteo.com/), downscaled to each station's elevation.
+1. **Eight models, one station at a time.** Hourly precipitation, temperature, and 10 m wind from HRRR, RRFS, NBM,
+   ECMWF IFS, ECMWF AIFS, GFS, ICON, and GEM via [Open-Meteo](https://open-meteo.com/), downscaled to each station's
+   elevation.
 2. **Snow from water.** Each hour's precipitation becomes snow with a temperature-based snow ratio (8:1 near freezing,
    up to 13:1 when cold, rain above 35°F). The ratio is deliberately conservative: SNOTEL measures settled snow.
 3. **Grade every model against the gauge.** The Previous Runs API gives what each model forecast 1 to 5 days ahead;
@@ -76,9 +77,16 @@ natively in the scheduled job, and as WebAssembly in the browser.
    models for days 0-1, ECMWF and AIFS from day 3). The weighting was chosen by the walk-forward test below
    ([decision #14](docs/DECISIONS.md)).
 5. **Blend with a range.** The forecast is the weighted mean; the range is the models' weighted 20th-80th percentile,
-   so a wide range means low confidence. Each day gets a plain call: Powder, Dense, Rain risk, Crust risk, Stayed cold.
-   None of it is an avalanche rating ([decision #8](docs/DECISIONS.md)).
-6. **Honest scorecard.** A walk-forward test re-blends each past day using only what was known before it, and compares
+   so a wide range means low confidence. A model that doesn't cover a day (HRRR past about two days, RRFS past three,
+   GFS while it copies HRRR) gets no weight that day, and the page says "not used" rather than showing a share. Each
+   day gets a plain call: Powder, Dense, Rain risk, Crust risk, Stayed cold. None of it is an avalanche rating
+   ([decision #8](docs/DECISIONS.md)).
+6. **Wind.** Peak sustained wind, peak gust, and a prevailing direction (a circular mean, so 350° and 10° average to
+   north) are blended with the same weights. Days with at least 2" of new snow and strong wind get a "Wind loading"
+   badge: context that drifting is likely on lee slopes, shown beside a link to the avalanche center, never a rating
+   ([decision #15](docs/DECISIONS.md)). Model wind 10 m above a grid point is a rough stand-in for ridgetop wind, and
+   wind isn't graded against observations yet.
+7. **Honest scorecard.** A walk-forward test re-blends each past day using only what was known before it, and compares
    the blend's next-day miss with each single model's and with weighting variants (`skill` in `forecast.json`). First
    result, 87 Idaho stations, Oct-Dec 2026: the blend's typical next-day miss was 0.245", vs 0.247" for picking each
    station's best model so far and 0.234" for ECMWF AIFS picked in hindsight. Close, not yet better than the best model.

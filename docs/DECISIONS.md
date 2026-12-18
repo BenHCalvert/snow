@@ -131,3 +131,18 @@ blend and say plainly, in the UI, how it compares. Tuning on the same window we 
 grid is small and the walk-forward keeps each day out of sample.
 **Revisit when:** a full season of history is in hand. Check whether one model keeps winning, whether pooling should be
 by region (panhandle vs. central mountains), and whether the target should include total-storm error, not just daily.
+
+### 15. Wind in the forecast, and a "Wind loading" badge that is context only
+**Context:** New snow plus strong wind builds drifts on lee slopes, which matters to backcountry skiers. The models
+already forecast wind, and Open-Meteo serves it in the same request.
+**Decision:** Blend each day's peak sustained wind, peak gust, and prevailing direction with the same weights as the
+snow. Flag "Wind loading" when a day has at least 2" of new snow that day or the day before, and a peak sustained
+wind of at least 15 mph or gusts of at least 30 mph (10 m model wind). Per decision #8, the badge is weather context:
+it sits beside the ski call, the copy says "likely drifting on lee slopes, check your avalanche center," and it
+links there. It never combines into anything that looks like a danger rating.
+**Trade-offs:** Model wind 10 m above a 3-25 km grid point under-reads ridgetops and misses terrain channeling, so the
+thresholds are modest and the UI says so. Wind isn't verified: the SNOTEL station sits in a sheltered clearing, and
+most don't measure wind, so there is no fair gauge to grade against. It costs about 2.5x the Open-Meteo calls of
+the precipitation-only request (~2,800 a day for Idaho), still well inside the free tier.
+**Revisit when:** a ridgetop wind source (RAWS or avalanche-center weather stations) can grade the models, or users
+say the badge fires too often or too rarely.
