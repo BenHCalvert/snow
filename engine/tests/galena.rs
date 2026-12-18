@@ -29,9 +29,16 @@ fn gfs_storm_total_is_not_inflated() {
     assert!(!fri.m.contains_key("gfs_seamless"), "GFS copies HRRR on Friday and is dropped");
     let gfs_like = gfs + hrrr_fri;
     assert!((12.0..18.0).contains(&gfs_like), "GFS-like 2-day snow {gfs_like}");
-    // The blend leans on the drier ECMWF/AIFS/GEM group and lands well under GFS.
+    // The blend leans hard on the model with the best record here (ICON in this synthetic history), so it lands
+    // near ICON's total, inside the models' spread and under GFS.
     let two_day = fri.snow.unwrap() + sat.snow.unwrap();
-    assert!((6.0..13.0).contains(&two_day), "blended 2-day {two_day}");
+    let icon = fri.m["icon_seamless"].snow + sat.m["icon_seamless"].snow;
+    let ec = fri.m["ecmwf_ifs025"].snow + sat.m["ecmwf_ifs025"].snow;
+    assert!(two_day > ec && two_day < gfs_like, "blended 2-day {two_day}");
+    assert!(
+        (two_day - icon).abs() < (two_day - ec).abs(),
+        "blend {two_day} should sit nearer ICON {icon} than ECMWF {ec}"
+    );
     assert!(sat.lo.unwrap() < sat.snow.unwrap() && sat.snow.unwrap() < sat.hi.unwrap());
     // Highs in the upper 20s with 4"+ of snow: powder, not dense.
     assert_eq!(sat.call, Some(Call::Powder));
@@ -52,10 +59,9 @@ fn leaderboard_finds_the_wet_and_dry_models() {
     let prior = snow_engine::weights::Params::priors();
     assert!(row("icon_seamless").w1 > prior.weight("icon_seamless", 1));
     assert!(d.board.windows(2).all(|w| w[0].w1 >= w[1].w1));
-    // Bias correction trims HRRR and boosts GEM, within the caps.
-    let k = |id: &str| d.params.adjust(id, 1).k;
-    assert!(k("ncep_hrrr_conus") < 1.0 && k("ncep_hrrr_conus") >= 0.75);
-    assert!(k("gem_seamless") > 1.0 && k("gem_seamless") <= 1.33);
+    // Bias correction is off by default (it raised the walk-forward error on real data).
+    assert!(d.params.k.iter().all(|k| k.is_empty()));
+    assert_eq!(d.board[0].id, "icon_seamless");
     assert_eq!(d.graded.as_ref().unwrap().days, 60);
 }
 
@@ -79,9 +85,11 @@ fn index_summarizes_skill_and_reports_failures() {
     assert_eq!(index.skill.tuning.len(), snow_engine::eval::variants().len());
     assert!(index.skill.tuning.iter().all(|v| v.n == index.skill.tuning[0].n));
     assert_eq!(index.skill.tuning[0].mae, b.mae);
+    // Bogus has no history of its own: it borrows the regional record (partial pooling), not the hand priors.
     let bogus = details.iter().find(|d| d.t == "978:ID:SNTL").unwrap();
     assert!(bogus.graded.is_none());
-    assert_eq!(bogus.params, snow_engine::weights::Params::priors());
+    assert_ne!(bogus.params, snow_engine::weights::Params::priors());
+    assert!(bogus.params.weight("icon_seamless", 1) > 0.4);
     // 8°F warmer: some of Saturday's precipitation falls as rain or heavy snow.
     let sat = &bogus.blend.days[2];
     assert!(sat.ratio.unwrap() < 9.5);
@@ -107,6 +115,7 @@ fn unusable_history_falls_back_to_priors() {
     let (index, details) = build(&input).unwrap();
     assert!(index.warnings["490:ID:SNTL"].contains("prior weights"));
     assert_eq!(galena(&details).params, snow_engine::weights::Params::priors());
+    // no station has history now
 }
 
 #[test]

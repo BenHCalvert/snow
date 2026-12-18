@@ -69,14 +69,17 @@ natively in the scheduled job, and as WebAssembly in the browser.
 3. **Grade every model against the gauge.** The Previous Runs API gives what each model forecast 1 to 5 days ahead;
    SNOTEL's precipitation gauge gives what fell. Over a rolling 60 days the engine computes, per station, model, and
    lead day, the typical miss on wet days and the wet/dry bias.
-4. **Weight by skill, shrunk toward priors.** Smaller misses earn more weight; with few graded days the weights stay
-   near lead-time defaults (short-range US models for days 0-1, ECMWF and AIFS from day 3). Consistent wet or dry bias
-   is partly corrected, within caps.
+4. **Weight by skill, pooled across stations.** Smaller misses earn much more weight. A station with a short record
+   leans on the record of every Idaho station combined; with no record anywhere, on lead-time defaults (short-range US
+   models for days 0-1, ECMWF and AIFS from day 3). The weighting was chosen by the walk-forward test below
+   ([decision #14](docs/DECISIONS.md)).
 5. **Blend with a range.** The forecast is the weighted mean; the range is the models' weighted 20th-80th percentile,
    so a wide range means low confidence. Each day gets a plain call: Powder, Dense, Rain risk, Crust risk, Stayed cold.
    None of it is an avalanche rating ([decision #8](docs/DECISIONS.md)).
 6. **Honest scorecard.** A walk-forward test re-blends each past day using only what was known before it, and compares
-   the blend's next-day miss with the best single model's.
+   the blend's next-day miss with each single model's and with weighting variants (`skill` in `forecast.json`). First
+   result, 87 Idaho stations, Oct-Dec 2026: the blend's typical next-day miss was 0.245", vs 0.247" for picking each
+   station's best model so far and 0.234" for ECMWF AIFS picked in hindsight. Close, not yet better than the best model.
 
 In the browser, Refresh pulls the latest model run for the open station from Open-Meteo and re-blends it with the
 published weights in WebAssembly, so the detail view is current even when the scheduled job runs late. You can also

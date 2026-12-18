@@ -22,9 +22,6 @@ pub const ATTRIBUTION: &str = "Weather data by Open-Meteo.com (CC BY 4.0); obser
 fn default_window() -> i64 {
     60
 }
-fn yes() -> bool {
-    true
-}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct StationInput {
@@ -53,7 +50,8 @@ pub struct BuildInput {
     pub built: String,
     #[serde(default = "default_window")]
     pub window_days: i64,
-    #[serde(default = "yes")]
+    /// Turn on the capped precipitation bias correction (off by default; see docs/DECISIONS.md #14).
+    #[serde(default)]
     pub bias_correct: bool,
     pub stations: Vec<StationInput>,
 }
@@ -230,7 +228,7 @@ fn finish(p: Prepared, now: i64, window_days: i64, cfg: Config, regional: Option
 /// toward the regional record when the config pools) and blend.
 pub fn build(input: &BuildInput) -> Result<(Index, Vec<Detail>), String> {
     let now = parse_utc(&input.built).ok_or("bad built time")?;
-    let cfg = Config { bias_correct: input.bias_correct && Config::default().bias_correct, ..Default::default() };
+    let cfg = Config { bias_correct: input.bias_correct, ..Default::default() };
     let mut failed = BTreeMap::new();
     let mut warnings = BTreeMap::new();
     let mut prepared = Vec::new();

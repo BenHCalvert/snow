@@ -64,7 +64,7 @@ don't account for *where the user is* or *how far they're willing to drive*.
 | Engagement | Shared URLs opened (`?site=` present on landing) | Tracked |
 | Quality | % of stations reporting within 48 h | > 95% (shown in `meta.json`) |
 | Reliability | Successful scheduled data refreshes | > 98% |
-| Forecast accuracy | Blended next-day precipitation error (MAE, wet days) vs. the best single model, walk-forward over the last 60 days, all forecast stations (`skill.blend` in `forecast.json`) | Blend ≤ best single model; track monthly |
+| Forecast accuracy | Blended next-day precipitation error (MAE, wet days), walk-forward over the last 60 days, all forecast stations (`skill` in `forecast.json`), vs. the best single model in hindsight | Beat it. Baseline (Dec 2026): blend 0.245", best model (AIFS) 0.234", so 5% behind; track monthly |
 
 Analytics are not wired in yet. Adding privacy-friendly page analytics (e.g., Plausible) is a V1.1 task.
 

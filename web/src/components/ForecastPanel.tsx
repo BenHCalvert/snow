@@ -81,7 +81,7 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
       setFresh({ hourly: eng.fromOpenMeteo(raw, detail.ctx.offset), at: Date.now() });
       setFetching("idle");
     } catch (e) {
-      setFetchErr(e instanceof Error ? e.message : String(e));
+      setFetchErr((e instanceof Error ? e.message : String(e)).replace(/\.\s*$/, ""));
       setFetching("error");
     }
     setNow(Date.now());
@@ -207,7 +207,7 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
                   <th scope="row">{dayLabel(d.date, d.lead)}</th>
                   <td>
                     <strong>{inches(d.snow)}</strong>{" "}
-                    <span className="muted small" title={d.agree ? AGREE_WORDS[d.agree] : undefined}>
+                    <span className="muted small nowrap" title={d.agree ? AGREE_WORDS[d.agree] : undefined}>
                       {range(d.lo, d.hi)}
                     </span>
                   </td>
@@ -229,7 +229,7 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
             <ResponsiveContainer width="100%" height={190}>
               <ComposedChart data={rows} margin={{ top: 8, right: 12, bottom: 0, left: -18 }}>
                 <CartesianGrid stroke="#eee" vertical={false} />
-                <XAxis dataKey="day" fontSize={11} tickLine={false} />
+                <XAxis dataKey="day" fontSize={11} tickLine={false} interval={0} />
                 <YAxis unit='"' fontSize={11} allowDecimals={false} />
                 <Tooltip content={<SpreadTooltip models={models} />} cursor={{ fill: "rgba(21,101,192,.06)" }} />
                 <Bar dataKey="blend" name="Blend" fill={ACCENT} fillOpacity={0.85} radius={[4, 4, 0, 0]} maxBarSize={26} isAnimationActive={false}>
@@ -297,8 +297,9 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
             {skill?.best && skill.best_mae != null && (
               <>
                 {" "}
-                Across {forecast?.skill?.stations} Idaho stations, the blend's typical next-day miss was {skill.mae.toFixed(2)}" vs{" "}
-                {skill.best_mae.toFixed(2)}" for the best single model ({labelOf(models, skill.best)}).
+                Tested day by day using only what was known beforehand, across {forecast?.skill?.stations} Idaho stations the
+                blend's typical next-day miss was {skill.mae.toFixed(3)}" vs {skill.best_mae.toFixed(3)}" for the best single model
+                picked in hindsight ({labelOf(models, skill.best)}).
               </>
             )}
           </p>
@@ -308,10 +309,10 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
             <p>
               Eight weather models each forecast precipitation and temperature at this station's elevation. Precipitation turns
               into snow with a temperature-based snow ratio: about 8:1 near freezing, up to 13:1 when it's cold, and rain above
-              35°F. Every day, each model's past forecasts are graded against what this station's gauge caught. Models with
-              smaller misses get more weight, and a model that keeps running wet or dry is partly corrected. With little
-              history, weights stay close to each model's usual strengths: HRRR, RRFS, and NBM for the next two days, ECMWF and
-              AIFS further out.
+              35°F. Every run, each model's past forecasts are graded against what this station's gauge caught. Models with
+              smaller misses get much more weight. A station with a short record leans on what has worked across all Idaho
+              stations, and with no record anywhere, on each model's usual strengths (HRRR, RRFS, and NBM for the next two
+              days, ECMWF and AIFS further out).
             </p>
             <p>
               Ski calls describe snow at the sensor: Powder is 4" or more with highs at or below 31°F; Dense is heavier, warmer

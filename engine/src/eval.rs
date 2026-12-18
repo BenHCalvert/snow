@@ -135,20 +135,16 @@ pub struct BlendScore {
 /// by evidence. "pick-best" is the honest single-model baseline: the lowest-error model *so far*, not in hindsight.
 pub fn variants() -> Vec<(&'static str, Config)> {
     let d = Config::default();
-    let pooled = Config { regional: true, bias_correct: false, ..d };
     vec![
         ("default", d),
-        ("no-bias-correction", Config { bias_correct: false, ..d }),
-        ("priors-only", Config { shrink: 1e12, ..d }),
-        ("power-8-shrink-4", Config { power: 8.0, shrink: 4.0, bias_correct: false, ..d }),
-        ("regional", Config { regional: true, ..d }),
-        ("regional-no-bias", pooled),
-        ("regional-no-bias-power-4", Config { power: 4.0, ..pooled }),
-        ("regional-no-bias-power-8", Config { power: 8.0, ..pooled }),
-        ("regional-no-bias-power-8-shrink-24", Config { power: 8.0, shrink: 24.0, ..pooled }),
-        ("regional-no-bias-power-16", Config { power: 16.0, ..pooled }),
-        ("pick-best-so-far", Config { pick_best: true, ..d }),
-        ("pick-regional-best-so-far", Config { pick_best: true, regional: true, ..d }),
+        ("v0.1: per-station, bias-corrected, power 2", Config { regional: false, bias_correct: true, power: 2.0, ..d }),
+        ("no pooling", Config { regional: false, ..d }),
+        ("with bias correction", Config { bias_correct: true, ..d }),
+        ("power 8", Config { power: 8.0, ..d }),
+        ("power 2", Config { power: 2.0, ..d }),
+        ("hand-set priors only", Config { regional: false, shrink: 1e12, ..d }),
+        ("pick best model so far (station)", Config { pick_best: true, regional: false, ..d }),
+        ("pick best model so far (region)", Config { pick_best: true, ..d }),
     ]
 }
 
@@ -231,7 +227,7 @@ mod tests {
                 ("ecmwf_ifs025".to_string(), (0..40).map(|d| (d, day(0.5))).collect()),
             ]),
         )]);
-        let pts = walk_forward(&obs, &hist, 0, 39, Config { bias_correct: false, ..Default::default() });
+        let pts = walk_forward(&obs, &hist, 0, 39, Config { power: 2.0, ..Default::default() });
         assert_eq!(pts.len(), 40);
         let first_err = (pts[0].blend - 0.5).abs();
         let last_err = (pts[39].blend - 0.5).abs();

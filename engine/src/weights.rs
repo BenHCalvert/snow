@@ -1,20 +1,27 @@
-//! Turn verification stats into blend weights and corrections, shrinking toward the priors when the sample is
-//! small.
+//! Turn verification stats into blend weights and corrections, shrinking toward a prior when the sample is small.
 //!
 //! Weight for model m at a lead day:
 //!
 //! ```text
-//! skill_m  = 1 / (MAE_m + 0.05)^2                    inverse squared error on wet days
+//! skill_m  = 1 / (MAE_m + 0.05)^16                   inverse error on wet days, sharpened (see below)
 //! S_m      = skill_m / Σ skill × Σ P (graded models) skill share, scaled to the graded models' prior mass
 //! α_m      = n_m / (n_m + 12)                        trust in the record: 0 with no days, 0.71 at 30
 //! w_m      = (1 - α_m) P_m + α_m S_m                 then normalized to sum to 1
 //! ```
 //!
-//! With no graded days the weights are exactly the priors. Ungraded models (a new model, one that doesn't
-//! reach this lead) keep their prior share. Corrections follow the same idea:
+//! Partial pooling: the prior P is the *regional* record (every station pooled, itself shrunk toward hand-set
+//! lead-time priors), so a station with a short record leans on what has worked across Idaho. With no history
+//! anywhere, the weights are exactly the hand-set priors. Ungraded models keep their prior share.
 //!
-//! * Precipitation bias: multiply by `bias^(-β)` with `β = 0.5 n / (n + 15)`, so at most half of a consistent
-//!   wet or dry bias is removed, and the factor is capped to 0.75-1.33.
+//! The defaults were chosen by walk-forward evidence on 87 Idaho stations (see `eval::variants` and
+//! docs/DECISIONS.md #14): model errors at a gauge are highly correlated, so flat weights barely beat the average
+//! model, and sharper, pooled weights do better. A power of 16 puts about half of tomorrow's weight on the best
+//! model and a quarter on the next.
+//!
+//! Corrections:
+//!
+//! * Precipitation bias (optional, off by default because it raised the walk-forward error): multiply by
+//!   `bias^(-β)` with `β = 0.5 n / (n + 15)`, so at most half of a consistent bias is removed, capped to 0.75-1.33.
 //! * Temperature: shift by the shrunk mean max/min bias, capped to ±3°F. It feeds the rain/snow split.
 
 use std::collections::BTreeMap;
@@ -31,6 +38,7 @@ pub const LEADS: usize = 7;
 pub const MAX_GRADED_LEAD: u8 = 5;
 
 const EPS: f64 = 0.05;
+const POWER: f64 = 16.0;
 const SHRINK: f64 = 12.0;
 const BIAS_SHRINK: f64 = 15.0;
 const BIAS_MIN_DAYS: u32 = 5;
@@ -56,7 +64,7 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { bias_correct: true, power: 2.0, eps: EPS, shrink: SHRINK, pick_best: false, regional: false }
+        Config { bias_correct: false, power: POWER, eps: EPS, shrink: SHRINK, pick_best: false, regional: true }
     }
 }
 
@@ -164,11 +172,11 @@ impl Params {
         Params { w, k, dt }
     }
 
-    /// Weights from a station's record, shrunk toward the regional record's weights when `regional` is given
-    /// (partial pooling), or toward the hand-set priors otherwise.
+    /// Weights from a station's record, shrunk toward the regional record's weights when `regional` is given and
+    /// the config pools (partial pooling), or toward the hand-set priors otherwise.
     pub fn from_skill_with(skill: &Skill, cfg: Config, regional: Option<&Skill>) -> Params {
         let mut p = Params::from_skill(skill, cfg);
-        if let Some(r) = regional {
+        if let Some(r) = regional.filter(|_| cfg.regional) {
             p.w = (0..LEADS).map(|l| lead_weights_prior(skill, l, &cfg, &lead_weights_with(r, l, &cfg))).collect();
         }
         p
@@ -223,6 +231,7 @@ mod tests {
 
     #[test]
     fn lower_error_earns_weight_and_a_big_sample_moves_further_from_the_prior() {
+        let lead_weights = |s: &Skill, l| lead_weights_with(s, l, &Config { power: 2.0, ..Default::default() });
         // GEM and GFS share a prior at lead 3+; GEM's errors are half of GFS's.
         let small = skill(&[("gem_seamless", 3, stat(4, 0.10, 1.0)), ("gfs_seamless", 3, stat(4, 0.20, 1.0))]);
         let big = skill(&[("gem_seamless", 3, stat(40, 0.10, 1.0)), ("gfs_seamless", 3, stat(40, 0.20, 1.0))]);
@@ -230,6 +239,9 @@ mod tests {
         assert!(ratio(&small) > 1.1);
         assert!(ratio(&big) > ratio(&small) + 0.3);
         assert!(ratio(&big) < 2.8); // never all the way to the raw inverse-error ratio (2.8)
+                                    // The default power is much sharper.
+        let sharp = super::lead_weights(&big, 3);
+        assert!(sharp["gem_seamless"] / sharp["gfs_seamless"] > 5.0);
     }
 
     #[test]
@@ -243,7 +255,7 @@ mod tests {
             skill(&[("ecmwf_aifs025_single", 1, stat(3, 0.30, 1.0)), ("ncep_hrrr_conus", 1, stat(3, 0.28, 1.0))]);
         let cfg = Config { power: 8.0, ..Default::default() };
         let pooled = Params::from_skill_with(&station, cfg, Some(&region));
-        let alone = Params::from_skill_with(&station, cfg, None);
+        let alone = Params::from_skill_with(&station, Config { regional: false, ..cfg }, Some(&region));
         assert!(pooled.weight("ecmwf_aifs025_single", 1) > pooled.weight("ncep_hrrr_conus", 1));
         assert!(alone.weight("ecmwf_aifs025_single", 1) < alone.weight("ncep_hrrr_conus", 1));
         assert_eq!(Params::from_skill_with(&station, cfg, None), Params::from_skill(&station, cfg));
@@ -287,11 +299,11 @@ mod tests {
     }
 
     #[test]
-    fn bias_correction_can_be_turned_off() {
+    fn bias_correction_is_optional_and_off_by_default() {
         let s = skill(&[("gfs_seamless", 1, stat(30, 0.2, 1.38))]);
-        let p = Params::from_skill(&s, Config { bias_correct: false, ..Default::default() });
-        assert_eq!(p.adjust("gfs_seamless", 1).k, 1.0);
-        assert!(Params::from_skill(&s, Config::default()).adjust("gfs_seamless", 1).k < 1.0);
+        assert_eq!(Params::from_skill(&s, Config::default()).adjust("gfs_seamless", 1).k, 1.0);
+        let on = Params::from_skill(&s, Config { bias_correct: true, ..Default::default() });
+        assert!(on.adjust("gfs_seamless", 1).k < 1.0);
     }
 
     #[test]

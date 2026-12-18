@@ -87,8 +87,8 @@ TypeScript, would drift.
 code compiled to WebAssembly, lazily, only when a forecast panel opens. A test checks that the WASM build reproduces the
 native output exactly.
 **Trade-offs:** A third toolchain (Rust, wasm-bindgen) in a repo that was Python and TypeScript, and a slower first CI build
-(cached after). The WASM file adds ~100-200 KB, loaded on demand. If it fails to load, the page shows the published
-forecast. Python stays the fetcher, standard library only.
+(cached after). The WASM file is about 335 KB before compression, fetched only when a forecast panel opens. If it fails
+to load, the page shows the published forecast. Python stays the fetcher, standard library only.
 **Revisit when:** the browser side needs nothing beyond what the published JSON holds, at which point the WASM build could
 go and the engine stays a CLI.
 
@@ -114,3 +114,20 @@ list is one setting (`FORECAST_STATES` in `pipeline/build_forecast.py`).
 room to grow.
 **Revisit when:** the forecast holds up through a few Idaho storms. Next: Oregon, Montana, Wyoming, Utah, then the rest,
 checking the call budget at each step.
+
+### 14. Blend weights chosen by walk-forward evidence: pooled across stations, sharp, no bias correction
+**Context:** The first version weighted models by inverse squared error at each station, shrunk toward hand-set
+priors, with a capped bias correction. On 60 days of real Idaho data (87 stations, 3,246 graded station-days) it scored
+a typical next-day miss of 0.259", behind the best single model picked in hindsight (ECMWF AIFS, 0.234"). Model errors at
+a gauge are highly correlated (the models miss the same storms), so near-equal weights only reproduce the average model.
+**Decision:** The engine scores weighting variants side by side, walk-forward, on the same station-days, and publishes
+the table (`skill.tuning` in `forecast.json`). The default became: shrink each station toward the regional record
+(partial pooling) instead of the hand priors, sharpen the weights (error to the 16th power, so the best model gets about
+half the weight), and turn off the bias correction, which raised the error under this metric. Result: 0.245", better than
+picking each station's best model so far (0.247").
+**Trade-offs:** Picking the regionally best model outright still scores better over this window (0.234"), but that bets
+everything on one model from two months of data, loses the range, and fails if that model goes missing. We keep a real
+blend and say plainly, in the UI, how it compares. Tuning on the same window we report is a mild form of fitting; the
+grid is small and the walk-forward keeps each day out of sample.
+**Revisit when:** a full season of history is in hand. Check whether one model keeps winning, whether pooling should be
+by region (panhandle vs. central mountains), and whether the target should include total-storm error, not just daily.
