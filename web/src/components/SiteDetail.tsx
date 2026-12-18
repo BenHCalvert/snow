@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { parseStamp } from "../live";
+import type { ForecastIndex } from "../forecast";
+import ForecastPanel from "./ForecastPanel";
 import type { Reachable, Series } from "../types";
 
 const MONTHS = ["Oct", "Nov", "Dec", "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep"];
@@ -14,7 +16,9 @@ const signed = (v: number | null | undefined) => (v == null ? "–" : `${v > 0 ?
 const fmtAt = (at: string) =>
   new Date(parseStamp(at)).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", timeZone: "UTC" });
 
-export default function SiteDetail({ site, onClose }: { site: Reachable; onClose: () => void }) {
+type Props = { site: Reachable; forecast: ForecastIndex | null; refreshTick: number; onClose: () => void };
+
+export default function SiteDetail({ site, forecast, refreshTick, onClose }: Props) {
   const [series, setSeries] = useState<Series | null>(null);
   const [err, setErr] = useState(false);
   const file = `${site.t.split(":")[0]}_${site.t.split(":")[1]}.json`;
@@ -68,6 +72,8 @@ export default function SiteDetail({ site, onClose }: { site: Reachable; onClose
           </dd>
         </div>
       </dl>
+
+      <ForecastPanel site={site} forecast={forecast} refreshTick={refreshTick} />
 
       <h3>Snow water equivalent this season</h3>
       {err && <p className="muted">Couldn't load the season history for this site.</p>}

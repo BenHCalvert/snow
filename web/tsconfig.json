@@ -10,7 +10,10 @@
     "noUnusedParameters": true,
     "skipLibCheck": true,
     "noEmit": true,
-    "isolatedModules": true
+    "isolatedModules": true,
+    "resolveJsonModule": true
   },
-  "include": ["src"]
+  "include": ["src"],
+  // Uses Node APIs to load the WASM build; vitest runs it, tsc doesn't need to.
+  "exclude": ["src/**/*.node.test.ts"]
 }

@@ -38,6 +38,14 @@ export const METRICS: Record<MetricKey, Metric> = {
     format: (s) => signed(s.dDepth3, '"'),
     help: "Change in snow depth over the last 3 days. Small changes (±1\") are often sensor noise or settling.",
   },
+  fcst3: {
+    label: "Forecast snow (3 days)",
+    short: "Fcst 3d",
+    unit: '"',
+    stops: [[0, "#fde725"], [1, "#5ec962"], [3, "#21918c"], [6, "#3b528b"], [12, "#440154"]],
+    format: (s) => (s.fcst3 == null ? "–" : s.fcst3 < 0.5 ? '0"' : `${s.fcst3 < 10 ? s.fcst3 : Math.round(s.fcst3)}"`),
+    help: "New snow forecast for the next 72 hours: a blend of 8 weather models, weighted by how well each has matched this station's gauge. Idaho stations only for now.",
+  },
   pctMed: {
     label: "% of normal (SWE)",
     short: "% med",

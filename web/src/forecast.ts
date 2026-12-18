@@ -1,0 +1,207 @@
+// The multi-model snow forecast: types for the engine's JSON, and the small pure helpers the UI needs.
+// The blending itself lives in the Rust engine (engine/), run here as WebAssembly (see engine.ts).
+
+export type ModelMeta = { id: string; label: string; about: string };
+export type Graded = { from: string; to: string; days: number };
+export type Agreement = "high" | "medium" | "low";
+export type Call = "Rain risk" | "Powder" | "Dense" | "Crust risk" | "Stayed cold" | "Light snow" | "No new snow";
+
+export type IndexSite = {
+  f3: number | null;
+  lo3: number | null;
+  hi3: number | null;
+  /** Epoch seconds: `s[i]` is the blended snow (inches) in the hour ending at h0 + i hours. */
+  h0: number;
+  s: (number | null)[];
+  top: string | null;
+};
+export type PooledRow = { id: string; n: number; mae: number | null; bias: number | null; n3: number; mae3: number | null; top_at: number };
+export type BlendScore = {
+  n: number;
+  mae: number;
+  models: { id: string; n: number; mae: number; coverage: number }[];
+  best: string | null;
+  best_mae: number | null;
+  gain: number | null;
+};
+export type ForecastIndex = {
+  status: "ok" | "stale" | "unavailable";
+  reason?: string;
+  staleReason?: string;
+  built: string;
+  attribution: string;
+  models?: ModelMeta[];
+  window?: Graded | null;
+  skill?: { stations: number; models: PooledRow[]; blend: BlendScore | null };
+  sites?: Record<string, IndexSite>;
+  failed?: Record<string, string>;
+  warnings?: Record<string, string>;
+};
+
+export type ModelDay = { snow: number; precip: number; tmax?: number; tmin?: number };
+export type Day = {
+  date: string;
+  lead: number;
+  snow: number | null;
+  lo: number | null;
+  hi: number | null;
+  precip: number | null;
+  rain: number | null;
+  tmax: number | null;
+  tmin: number | null;
+  ratio: number | null;
+  agree: Agreement | null;
+  call: Call | null;
+  tags: string[];
+  m: Record<string, ModelDay>;
+};
+export type Window = { from: number; hours: number; snow: number; lo: number; hi: number };
+export type Blend = { at: number; days: Day[]; next72: Window | null; h0: number; hourly: (number | null)[]; used: string[] };
+export type Hourly = { t0: number; m: Record<string, { p: (number | null)[]; t: (number | null)[] }> };
+export type Params = { w: Record<string, number>[]; k: Record<string, number>[]; dt: Record<string, number> };
+export type Context = { offset: number; prev?: { precip: number | null; tmax: number | null; tmin: number | null } | null; recent?: number | null };
+export type BoardRow = {
+  id: string;
+  n: number;
+  mae: number | null;
+  bias: number | null;
+  tmax_bias: number | null;
+  tmin_bias: number | null;
+  n3: number;
+  mae3: number | null;
+  w1: number;
+  w3: number;
+};
+export type Detail = {
+  t: string;
+  name: string;
+  built: number;
+  ctx: Context;
+  params: Params;
+  hourly: Hourly;
+  blend: Blend;
+  board: BoardRow[];
+  graded: Graded | null;
+};
+
+const HOUR = 3600;
+
+/** A usable forecast index: fresh, or a recent one republished because Open-Meteo was down. */
+export const usable = (i: ForecastIndex | null): i is ForecastIndex & { sites: Record<string, IndexSite> } =>
+  i != null && (i.status === "ok" || i.status === "stale") && i.sites != null;
+
+/**
+ * New snow over the next 72 hours from `nowMs`, from a station's hourly blend. The page sums from its own
+ * clock, so the ranking stays right when the scheduled build is hours old. Null if over 10% of the hours are
+ * missing (the build is too old, or no model covers them).
+ */
+export function next72(site: IndexSite, nowMs: number): number | null {
+  const now = Math.ceil(nowMs / 1000 / HOUR) * HOUR; // next whole hour, like the engine
+  let sum = 0;
+  let have = 0;
+  for (let h = 0; h < 72; h++) {
+    const i = Math.round((now + h * HOUR - (site.h0 - HOUR)) / HOUR);
+    const v = i >= 0 ? site.s[i] : undefined;
+    if (v != null) {
+      sum += v;
+      have++;
+    }
+  }
+  return have >= 65 ? Math.round(sum * 10) / 10 : null;
+}
+
+export const FORECAST_API = "https://api.open-meteo.com/v1/forecast";
+
+/** The same request the scheduled job makes, for one station. Elevation in meters downscales temperature. */
+export function openMeteoUrl(s: { lat: number; lon: number; elev: number }, models: string[]): string {
+  const q = new URLSearchParams({
+    latitude: s.lat.toFixed(4),
+    longitude: s.lon.toFixed(4),
+    elevation: String(Math.round(s.elev * 0.3048)),
+    hourly: "precipitation,temperature_2m",
+    models: models.join(","),
+    past_days: "1",
+    forecast_days: "8",
+    temperature_unit: "fahrenheit",
+    precipitation_unit: "inch",
+    timezone: "GMT",
+  });
+  return `${FORECAST_API}?${q}`;
+}
+
+/** Fetch the latest run as raw JSON text (the engine parses it). Rejects with a readable reason. */
+export async function fetchOpenMeteo(url: string, timeoutMs = 20_000): Promise<string> {
+  const r = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
+  const text = await r.text();
+  if (!r.ok) {
+    let reason = `HTTP ${r.status}`;
+    try {
+      reason = (JSON.parse(text) as { reason?: string }).reason ?? reason;
+    } catch {
+      /* not JSON */
+    }
+    throw new Error(reason);
+  }
+  return text;
+}
+
+const WD = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/** "Today", "Tomorrow", "Sat 19". */
+export function dayLabel(date: string, lead: number): string {
+  if (lead === 0) return "Today";
+  if (lead === 1) return "Tomorrow";
+  const [y, m, d] = date.split("-").map(Number);
+  return `${WD[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]} ${d}`;
+}
+
+export const shortDay = (date: string) => {
+  const [y, m, d] = date.split("-").map(Number);
+  return `${WD[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]} ${d}`;
+};
+
+/** Inches for display: "0" under half an inch, one decimal under 10, whole above. */
+export function inches(v: number | null | undefined): string {
+  if (v == null) return "–";
+  if (v < 0.5) return '0"';
+  return v < 10 ? `${Math.round(v * 10) / 10}"` : `${Math.round(v)}"`;
+}
+
+export function range(lo: number | null, hi: number | null): string {
+  if (lo == null || hi == null) return "";
+  const a = lo < 0.5 ? "0" : inches(lo).replace('"', "");
+  return `${a}–${inches(hi)}`;
+}
+
+/** "22% wet", "41% dry", "on target". */
+export function biasWords(bias: number | null): string {
+  if (bias == null) return "–";
+  const pct = Math.round((bias - 1) * 100);
+  if (Math.abs(pct) < 8) return "on target";
+  return pct > 0 ? `${pct}% wet` : `${-pct}% dry`;
+}
+
+export const AGREE_WORDS: Record<Agreement, string> = {
+  high: "Models agree",
+  medium: "Some spread",
+  low: "Models disagree",
+};
+
+export const labelOf = (models: ModelMeta[] | undefined, id: string) => models?.find((m) => m.id === id)?.label ?? id;
+
+/** One plain sentence about which models have verified best at this station. */
+export function boardSummary(board: BoardRow[], models: ModelMeta[] | undefined, graded: Graded | null): string {
+  const scored = board.filter((r) => r.n > 0 && r.mae != null);
+  if (!graded || scored.length < 2) return "No graded history yet, so models are weighted by their usual strengths.";
+  const best = [...scored].sort((a, b) => a.mae! - b.mae!).slice(0, 2).map((r) => labelOf(models, r.id));
+  const thin = scored.reduce((n, r) => Math.max(n, r.n), 0) < 12;
+  const skewed = scored
+    .filter((r) => r.bias != null && Math.abs(r.bias - 1) >= 0.2 && r.n >= 5)
+    .sort((a, b) => Math.abs(b.bias! - 1) - Math.abs(a.bias! - 1))
+    .slice(0, 2)
+    .map((r) => `${labelOf(models, r.id)} runs ${biasWords(r.bias)}`);
+  const parts = [`Closest to this gauge lately: ${best.join(" and ")}.`];
+  if (skewed.length) parts.push(`${skewed.join(", ")}.`);
+  if (thin) parts.push("Few wet days so far, so weights stay near the defaults.");
+  return parts.join(" ");
+}

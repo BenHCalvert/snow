@@ -1,0 +1,358 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Bar, CartesianGrid, ComposedChart, ErrorBar, ResponsiveContainer, Scatter, Tooltip, XAxis, YAxis } from "recharts";
+import { loadEngine, type Engine } from "../engine";
+import {
+  AGREE_WORDS,
+  biasWords,
+  boardSummary,
+  dayLabel,
+  fetchOpenMeteo,
+  inches,
+  labelOf,
+  openMeteoUrl,
+  range,
+  shortDay,
+  usable,
+  type Blend,
+  type Detail,
+  type ForecastIndex,
+  type Hourly,
+} from "../forecast";
+import { ago } from "../live";
+import type { Reachable } from "../types";
+
+/** Re-fetch the latest model run on open when the published forecast is older than this. */
+const AUTO_REFRESH_MS = 6 * 3600_000;
+const ACCENT = "#1565c0";
+const MODEL_DOT = "#7d858e";
+
+type Props = { site: Reachable; forecast: ForecastIndex | null; refreshTick: number };
+type Fresh = { hourly: Hourly; at: number };
+
+const fileFor = (t: string) => `${t.split(":")[0]}_${t.split(":")[1]}.json`;
+const pct = (w: number | undefined) => `${Math.round((w ?? 0) * 100)}%`;
+
+export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
+  const covered = usable(forecast) && forecast.sites[site.t] != null;
+  const models = forecast?.models;
+  const [detail, setDetail] = useState<Detail | null>(null);
+  const [loadErr, setLoadErr] = useState(false);
+  const [engine, setEngine] = useState<Engine | null | undefined>(undefined); // undefined while loading
+  const [fresh, setFresh] = useState<Fresh | null>(null);
+  const [fetching, setFetching] = useState<"idle" | "loading" | "error">("idle");
+  const [fetchErr, setFetchErr] = useState("");
+  const [off, setOff] = useState<string[]>([]);
+  const [now, setNow] = useState(Date.now());
+
+  useEffect(() => {
+    setDetail(null);
+    setLoadErr(false);
+    setFresh(null);
+    setOff([]);
+    setFetching("idle");
+    if (!covered) return;
+    fetch(`./data/forecast/${fileFor(site.t)}`)
+      .then((r) => (r.ok ? r.json() : Promise.reject()))
+      .then(setDetail)
+      .catch(() => setLoadErr(true));
+  }, [site.t, covered]);
+
+  // The engine is only needed for toggles and refreshes, so it loads after the panel opens.
+  useEffect(() => {
+    if (covered) loadEngine().then(setEngine);
+  }, [covered]);
+
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(id);
+  }, []);
+
+  const refresh = useCallback(async () => {
+    if (!detail || !models) return;
+    setFetching("loading");
+    const eng = await loadEngine();
+    if (!eng) {
+      setFetchErr("the in-browser engine didn't load");
+      setFetching("error");
+      return;
+    }
+    try {
+      const raw = await fetchOpenMeteo(openMeteoUrl(site, models.map((m) => m.id)));
+      setFresh({ hourly: eng.fromOpenMeteo(raw, detail.ctx.offset), at: Date.now() });
+      setFetching("idle");
+    } catch (e) {
+      setFetchErr(e instanceof Error ? e.message : String(e));
+      setFetching("error");
+    }
+    setNow(Date.now());
+  }, [detail, models, site]);
+
+  // Refresh when the header's Refresh is tapped (not on mount)...
+  const lastTick = useRef(refreshTick);
+  useEffect(() => {
+    if (refreshTick !== lastTick.current) {
+      lastTick.current = refreshTick;
+      refresh();
+    }
+  }, [refreshTick, refresh]);
+  // ...and once on open if the scheduled build is running late.
+  const autoDone = useRef<string | null>(null);
+  useEffect(() => {
+    if (detail && autoDone.current !== detail.t && Date.now() - detail.built * 1000 > AUTO_REFRESH_MS) {
+      autoDone.current = detail.t;
+      refresh();
+    }
+  }, [detail, refresh]);
+
+  const blend: Blend | null = useMemo(() => {
+    if (!detail) return null;
+    if (engine && (fresh || off.length)) {
+      try {
+        return engine.blend(fresh?.hourly ?? detail.hourly, detail.params, detail.ctx, fresh?.at ?? detail.built * 1000, off);
+      } catch (e) {
+        console.warn("Re-blend failed; showing the published forecast.", e);
+      }
+    }
+    return detail.blend;
+  }, [detail, engine, fresh, off]);
+
+  const avy = (
+    <p className="avy small">
+      A snow forecast is not an avalanche forecast. Before you go, read your{" "}
+      <a href="https://avalanche.org/" target="_blank" rel="noreferrer">
+        local avalanche center's forecast
+      </a>
+      .
+    </p>
+  );
+
+  if (!covered) {
+    return (
+      <section className="forecast" aria-label="Snow forecast">
+        <h3>Snow forecast</h3>
+        <p className="muted small">
+          {usable(forecast)
+            ? `The multi-model forecast covers Idaho stations for now. ${site.st} is next on the list.`
+            : forecast?.status === "unavailable"
+              ? "The forecast isn't available right now. It comes back with the next scheduled update."
+              : "Loading the forecast…"}
+        </p>
+        {avy}
+      </section>
+    );
+  }
+
+  const inModels = (id: string) => detail?.hourly.m[id] != null;
+  const shown = (models ?? []).filter((m) => inModels(m.id));
+  const enabled = shown.filter((m) => !off.includes(m.id));
+  const toggle = (id: string) =>
+    setOff((o) => (o.includes(id) ? o.filter((x) => x !== id) : enabled.length > 1 ? [...o, id] : o));
+  const status =
+    fetching === "loading"
+      ? "Getting the latest model run…"
+      : fresh
+        ? `Re-blended in your browser from the latest model run · ${ago(fresh.at, now)}`
+        : detail
+          ? `Updated ${ago(detail.built * 1000, now)}${forecast?.status === "stale" ? " (Open-Meteo didn't answer the last update)" : ""}`
+          : "";
+
+  const rows = (blend?.days ?? []).map((d) => ({
+    day: shortDay(d.date),
+    blend: d.snow,
+    err: d.snow != null && d.lo != null && d.hi != null ? [d.snow - d.lo, d.hi - d.snow] : [0, 0],
+    ...Object.fromEntries(enabled.map((m) => [m.id, d.m[m.id]?.snow ?? null])),
+  }));
+  const skill = forecast?.skill?.blend;
+
+  return (
+    <section className="forecast" aria-label="Snow forecast">
+      <h3>Snow forecast · next 7 days</h3>
+      <p className={`small ${fetching === "error" ? "warn" : "muted"}`} role="status">
+        {fetching === "error"
+          ? `Couldn't get the latest run (${fetchErr}). Showing the forecast from ${detail ? ago(detail.built * 1000, now) : "the last update"}.`
+          : status}
+      </p>
+      {avy}
+      {loadErr && <p className="muted">Couldn't load the forecast for this site.</p>}
+      {!detail && !loadErr && <p className="muted">Loading…</p>}
+
+      {detail && blend && (
+        <>
+          {blend.next72 && (
+            <div className="fc-head">
+              <div>
+                <span className="muted small">Next 72 hours</span>
+                <strong>{inches(blend.next72.snow)}</strong>
+                <span className="muted small">likely {range(blend.next72.lo, blend.next72.hi)}</span>
+              </div>
+              <p className="small muted">
+                Blend of {blend.used.length} models at {site.elev.toLocaleString()} ft. The range is the spread between
+                models: a wide range means less confidence.
+              </p>
+            </div>
+          )}
+
+          <table className="fc-days">
+            <thead>
+              <tr>
+                <th scope="col">Day</th>
+                <th scope="col">Snow</th>
+                <th scope="col">Hi / lo</th>
+                <th scope="col">Skiing</th>
+              </tr>
+            </thead>
+            <tbody>
+              {blend.days.map((d) => (
+                <tr key={d.date}>
+                  <th scope="row">{dayLabel(d.date, d.lead)}</th>
+                  <td>
+                    <strong>{inches(d.snow)}</strong>{" "}
+                    <span className="muted small" title={d.agree ? AGREE_WORDS[d.agree] : undefined}>
+                      {range(d.lo, d.hi)}
+                    </span>
+                  </td>
+                  <td className="num">{d.tmax == null ? "–" : `${d.tmax}° / ${d.tmin}°`}</td>
+                  <td>
+                    {d.call ? <span className={`call call-${d.call.split(" ")[0].toLowerCase()}`}>{d.call}</span> : "–"}
+                    {d.tags.filter((t) => t !== d.call).length > 0 && (
+                      <span className="muted small"> {d.tags.filter((t) => t !== d.call).join(", ")}</span>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+
+          <h3>How the models compare</h3>
+          <p className="muted small">Bars are the blend with its range; dots are single models. Hover or tap a day for names.</p>
+          <div className="chart">
+            <ResponsiveContainer width="100%" height={190}>
+              <ComposedChart data={rows} margin={{ top: 8, right: 12, bottom: 0, left: -18 }}>
+                <CartesianGrid stroke="#eee" vertical={false} />
+                <XAxis dataKey="day" fontSize={11} tickLine={false} />
+                <YAxis unit='"' fontSize={11} allowDecimals={false} />
+                <Tooltip content={<SpreadTooltip models={models} />} cursor={{ fill: "rgba(21,101,192,.06)" }} />
+                <Bar dataKey="blend" name="Blend" fill={ACCENT} fillOpacity={0.85} radius={[4, 4, 0, 0]} maxBarSize={26} isAnimationActive={false}>
+                  <ErrorBar dataKey="err" width={6} strokeWidth={1.5} stroke="#1d2329" direction="y" />
+                </Bar>
+                {enabled.map((m) => (
+                  <Scatter key={m.id} dataKey={m.id} name={m.label} fill={MODEL_DOT} stroke="#fff" strokeWidth={1.5} isAnimationActive={false} />
+                ))}
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
+
+          <div className="chips" role="group" aria-label="Models in the blend">
+            {shown.map((m) => (
+              <button
+                key={m.id}
+                className="chip"
+                aria-pressed={!off.includes(m.id)}
+                disabled={engine === null}
+                title={engine === null ? "The in-browser engine didn't load, so the blend can't be changed here." : m.about}
+                onClick={() => toggle(m.id)}
+              >
+                {m.label} <span className="muted">{pct(detail.params.w[1]?.[m.id])}</span>
+              </button>
+            ))}
+          </div>
+          <p className="muted small">
+            Tap a model to leave it out and re-blend. Percentages are each model's weight for tomorrow.
+            {off.length > 0 && (
+              <>
+                {" "}
+                <button className="linkish" onClick={() => setOff([])}>Use all models</button>
+              </>
+            )}
+          </p>
+
+          <h3>Which models have been right here</h3>
+          <p className="small">{boardSummary(detail.board, models, detail.graded)}</p>
+          <table className="fc-board">
+            <thead>
+              <tr>
+                <th scope="col">Model</th>
+                <th scope="col" title="Blend weight for tomorrow">Weight</th>
+                <th scope="col" title="Typical miss on a wet day, forecast made the day before">Typical miss</th>
+                <th scope="col">Wet / dry</th>
+                <th scope="col" title="Wet days graded">Days</th>
+              </tr>
+            </thead>
+            <tbody>
+              {detail.board.map((r) => (
+                <tr key={r.id}>
+                  <th scope="row" title={models?.find((m) => m.id === r.id)?.about}>{labelOf(models, r.id)}</th>
+                  <td className="num">{pct(r.w1)}</td>
+                  <td className="num">{r.mae == null ? "–" : `${r.mae.toFixed(2)}"`}</td>
+                  <td>{r.n > 0 ? biasWords(r.bias) : <span className="muted">no record</span>}</td>
+                  <td className="num">{r.n}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="muted small">
+            Graded on next-day precipitation against this station's gauge
+            {detail.graded ? `, ${detail.graded.from} to ${detail.graded.to}` : ""}. GFS uses HRRR's numbers for the first two
+            days in the US, so its next-day record is HRRR's.
+            {skill?.best && skill.best_mae != null && (
+              <>
+                {" "}
+                Across {forecast?.skill?.stations} Idaho stations, the blend's typical next-day miss was {skill.mae.toFixed(2)}" vs{" "}
+                {skill.best_mae.toFixed(2)}" for the best single model ({labelOf(models, skill.best)}).
+              </>
+            )}
+          </p>
+
+          <details className="small">
+            <summary>How this forecast works</summary>
+            <p>
+              Eight weather models each forecast precipitation and temperature at this station's elevation. Precipitation turns
+              into snow with a temperature-based snow ratio: about 8:1 near freezing, up to 13:1 when it's cold, and rain above
+              35°F. Every day, each model's past forecasts are graded against what this station's gauge caught. Models with
+              smaller misses get more weight, and a model that keeps running wet or dry is partly corrected. With little
+              history, weights stay close to each model's usual strengths: HRRR, RRFS, and NBM for the next two days, ECMWF and
+              AIFS further out.
+            </p>
+            <p>
+              Ski calls describe snow at the sensor: Powder is 4" or more with highs at or below 31°F; Dense is heavier, warmer
+              snow; Crust risk follows a warm day or rain and a refreeze. They say nothing about avalanche danger.
+            </p>
+          </details>
+          <p className="muted small">
+            <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Weather data by Open-Meteo.com</a> (
+            <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>), blended and
+            graded by Snow Within Reach{engine ? ` · engine ${engine.version}` : ""}.
+          </p>
+        </>
+      )}
+    </section>
+  );
+}
+
+type TipProps = {
+  active?: boolean;
+  label?: string;
+  payload?: { dataKey?: string | number; value?: number | null; payload?: Record<string, unknown> }[];
+  models?: { id: string; label: string }[];
+};
+
+function SpreadTooltip({ active, label, payload, models }: TipProps) {
+  if (!active || !payload?.length) return null;
+  const row = payload[0].payload ?? {};
+  const blend = row.blend as number | null;
+  const vals = (models ?? [])
+    .map((m) => ({ label: m.label, v: row[m.id] as number | null | undefined }))
+    .filter((x): x is { label: string; v: number } => x.v != null)
+    .sort((a, b) => b.v - a.v);
+  return (
+    <div className="tip">
+      <strong>{label}</strong>
+      <div>Blend {inches(blend)}</div>
+      {vals.map((x) => (
+        <div key={x.label} className="muted">
+          {x.label} {inches(x.v)}
+        </div>
+      ))}
+    </div>
+  );
+}

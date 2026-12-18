@@ -3,6 +3,7 @@ import SnowMap from "./components/SnowMap";
 import SiteDetail from "./components/SiteDetail";
 import { METRICS, colorFor, rankValue } from "./metrics";
 import { applyLive, fetchLive, freshness, type Live } from "./live";
+import { next72, usable, type ForecastIndex } from "./forecast";
 import type { Hub, Meta, MetricKey, Reachable, Station } from "./types";
 
 // State lives in the URL so any view can be shared: ?from=boise&hours=3&metric=pctMed&site=637:ID:SNTL
@@ -15,6 +16,7 @@ export default function App() {
   const [stations, setStations] = useState<Station[]>([]);
   const [hubs, setHubs] = useState<Hub[]>([]);
   const [meta, setMeta] = useState<Meta | null>(null);
+  const [forecast, setForecast] = useState<ForecastIndex | null>(null);
   const [error, setError] = useState(false);
   const [hubId, setHubId] = useState(params.get("from") ?? "boise");
   const [hours, setHours] = useState(Number(params.get("hours") ?? 4));
@@ -24,6 +26,7 @@ export default function App() {
   const [failed, setFailed] = useState<Set<string>>(new Set()); // triplets whose last fetch failed
   const [pending, setPending] = useState(0); // live requests in flight
   const [now, setNow] = useState(Date.now());
+  const [refreshTick, setRefreshTick] = useState(0); // bumps on Refresh so the open site re-fetches its forecast
   const requested = useRef(new Set<string>()); // triplets fetched or in flight, so range changes only fetch new ones
 
   useEffect(() => {
@@ -31,6 +34,8 @@ export default function App() {
     Promise.all([get("stations.json"), get("hubs.json"), get("meta.json")])
       .then(([s, h, m]) => { setStations(s); setHubs(h); setMeta(m); })
       .catch(() => setError(true));
+    // The forecast is optional: if it's missing, the map works as before.
+    get("forecast.json").then(setForecast).catch(() => setForecast(null));
   }, []);
 
   useEffect(() => {
@@ -76,7 +81,16 @@ export default function App() {
   }, [inRange, loadLive]);
 
   const today = localDate(new Date(now)); // advances past midnight with the label's clock
-  const merged = useMemo(() => stations.map((s) => applyLive(s, live[s.t], today)), [stations, live, today]);
+  // The forecast window starts at the next whole hour, so the ranking only needs to change hourly.
+  const fcHour = Math.ceil(now / 3_600_000);
+  const merged = useMemo(
+    () =>
+      stations.map((s) => {
+        const site = usable(forecast) ? forecast.sites[s.t] : undefined;
+        return { ...applyLive(s, live[s.t], today), fcst3: site ? next72(site, fcHour * 3_600_000) : null };
+      }),
+    [stations, live, today, forecast, fcHour],
+  );
 
   const reachable: Reachable[] = useMemo(() => {
     if (!hub) return [];
@@ -108,7 +122,15 @@ export default function App() {
           <div className="freshness">
             <span className={fresh.tone}>{fresh.text}</span>
             {/* aria-disabled, not disabled, so keyboard focus isn't dropped while loading */}
-            <button className="refresh" aria-disabled={busy} onClick={() => !busy && loadLive(inRange)}>
+            <button
+              className="refresh"
+              aria-disabled={busy}
+              onClick={() => {
+                if (busy) return;
+                loadLive(inRange);
+                setRefreshTick((n) => n + 1);
+              }}
+            >
               {fresh.retry ? "Retry" : "Refresh"}
             </button>
           </div>
@@ -134,11 +156,14 @@ export default function App() {
               </button>
             ))}
           </div>
-          <p className="muted small">{METRICS[metric].help}</p>
+          <p className="muted small">
+            {METRICS[metric].help}
+            {metric === "fcst3" && !usable(forecast) && " The forecast isn't available right now; check back after the next update."}
+          </p>
         </div>
 
         {sel ? (
-          <SiteDetail site={sel} onClose={() => setSelected(null)} />
+          <SiteDetail site={sel} forecast={forecast} refreshTick={refreshTick} onClose={() => setSelected(null)} />
         ) : (
           <>
             <p className="count">
@@ -165,7 +190,10 @@ export default function App() {
         <footer className="muted small">
           Data: NRCS SNOTEL. Daily snapshot built {meta ? new Date(meta.built).toLocaleString() : "–"}, topped up with
           live hourly readings when you open the page or tap Refresh. Drive times assume summer roads, so check
-          closures before you go. Faded dots haven't reported in 2+ days.
+          closures before you go. Faded dots haven't reported in 2+ days. Forecast:{" "}
+          <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Weather data by Open-Meteo.com</a>{" "}
+          (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>), blended
+          and verified here.
         </footer>
       </aside>
 

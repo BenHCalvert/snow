@@ -70,3 +70,34 @@ footer { margin-top: auto; padding-top: 8px; border-top: 1px solid var(--line); 
   main { grid-row: 1; height: 45dvh; position: sticky; top: 0; z-index: 1; }
   .panel { grid-row: 2; border-right: 0; overflow: visible; }
 }
+
+/* The fifth metric button spans the row. */
+.seg button:last-child:nth-child(odd) { grid-column: 1 / -1; }
+
+/* Forecast */
+.forecast { margin-top: 4px; }
+.forecast table { width: 100%; border-collapse: collapse; font-size: 13px; background: #fff; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.forecast th, .forecast td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--line); font-weight: 400; vertical-align: baseline; }
+.forecast thead th { font-size: 11px; color: var(--muted); background: #faf9f7; }
+.forecast tbody tr:last-child > * { border-bottom: 0; }
+.forecast tbody th { font-weight: 600; white-space: nowrap; }
+.forecast .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fc-head { display: grid; grid-template-columns: auto 1fr; gap: 12px; align-items: center; background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; margin: 8px 0; }
+.fc-head > div { display: flex; flex-direction: column; }
+.fc-head strong { font-size: 26px; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.fc-head p { margin: 0; }
+.call { display: inline-block; padding: 1px 6px; border-radius: 4px; font-size: 12px; background: #f1eee9; white-space: nowrap; }
+.call-powder { background: #dbe9f8; color: #0d47a1; font-weight: 600; }
+.call-rain { background: #fdecd2; color: #8a4b00; font-weight: 600; }
+.call-crust, .call-dense { background: #f3ece0; }
+.avy { background: #fff8ec; border: 1px solid #f1dfbd; border-radius: 8px; padding: 6px 8px; margin: 6px 0 !important; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 8px 0 4px; }
+.chip { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 4px 10px; font-size: 12px; cursor: pointer; }
+.chip[aria-pressed="true"] { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.chip[aria-pressed="false"] { text-decoration: line-through; color: var(--muted); }
+.chip:disabled { cursor: default; opacity: .6; }
+.linkish { border: 0; background: none; padding: 0; color: var(--accent); text-decoration: underline; cursor: pointer; font-size: inherit; }
+.tip { background: #fff; border: 1px solid var(--line); border-radius: 6px; padding: 6px 8px; font-size: 12px; box-shadow: 0 2px 6px rgba(0,0,0,.08); }
+.forecast details { margin: 8px 0 4px; }
+.forecast summary { cursor: pointer; color: var(--accent); }
+.forecast details p { margin: 6px 0 !important; }
