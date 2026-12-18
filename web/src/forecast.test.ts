@@ -2,6 +2,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   biasWords,
   boardSummary,
+  compass,
+  weightOn,
+  windText,
   dayLabel,
   fetchOpenMeteo,
   inches,
@@ -60,7 +63,8 @@ describe("openMeteoUrl", () => {
     expect(q).toMatchObject({
       latitude: "43.8700",
       elevation: "2679",
-      hourly: "precipitation,temperature_2m",
+      hourly: "precipitation,temperature_2m,wind_speed_10m,wind_gusts_10m,wind_direction_10m",
+      wind_speed_unit: "mph",
       models: "ecmwf_ifs025,gfs_seamless",
       past_days: "1",
       forecast_days: "8",
@@ -109,6 +113,48 @@ describe("formatting", () => {
     expect(biasWords(0.59)).toBe("41% dry");
     expect(biasWords(1.04)).toBe("on target");
     expect(biasWords(null)).toBe("–");
+  });
+});
+
+describe("wind", () => {
+  it("names directions on an 8-point compass, wrapping at north", () => {
+    expect(compass(350)).toBe("N");
+    expect(compass(10)).toBe("N");
+    expect(compass(0)).toBe("N");
+    expect(compass(225)).toBe("SW");
+    expect(compass(-45)).toBe("NW");
+    expect(compass(null)).toBe("");
+  });
+
+  it("formats a day's wind", () => {
+    expect(windText({ mean: 12, max: 15.4, gust: 30, dir: 224 })).toBe("SW 15, gusts 30");
+    expect(windText({ mean: 12, max: 15, gust: null, dir: null })).toBe("15");
+    expect(windText(null)).toBe("–");
+  });
+
+  it("comes through from the engine, with a wind-loading tag on the snowy, windy days", () => {
+    const sat = detail.blend.days[2];
+    expect(compass(sat.wind!.dir)).toBe("SW");
+    expect(sat.tags).toContain("Wind loading");
+    expect(detail.blend.days[6].tags).not.toContain("Wind loading");
+  });
+});
+
+describe("weightOn", () => {
+  it("shows a percentage only for models used that day", () => {
+    const fri = detail.blend.days[1];
+    expect(weightOn(fri, "gfs_seamless")).toBeNull(); // GFS copies HRRR on Friday: not used
+    expect(weightOn(fri, "icon_seamless")).toMatch(/^\d+%$/);
+    expect(weightOn(detail.blend.days[2], "gfs_seamless")).toMatch(/^\d+%$/);
+    expect(weightOn(undefined, "gfs_seamless")).toBeNull();
+    const total = Object.values(fri.w!).reduce((a, b) => a + b, 0);
+    expect(total).toBeCloseTo(1, 2);
+  });
+
+  it("matches the leaderboard, which marks unused models instead of giving them a share", () => {
+    const gfs = detail.board.find((r) => r.id === "gfs_seamless")!;
+    expect(gfs.w1).toBeNull();
+    expect(gfs.w3).not.toBeNull();
   });
 });
 

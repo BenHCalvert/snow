@@ -9,11 +9,16 @@ import {
   fetchOpenMeteo,
   inches,
   labelOf,
+  NOT_USED,
   openMeteoUrl,
   range,
   shortDay,
   usable,
+  weightOn,
+  windText,
+  WIND_LOADING,
   type Blend,
+  type Day,
   type Detail,
   type ForecastIndex,
   type Hourly,
@@ -30,7 +35,8 @@ type Props = { site: Reachable; forecast: ForecastIndex | null; refreshTick: num
 type Fresh = { hourly: Hourly; at: number };
 
 const fileFor = (t: string) => `${t.split(":")[0]}_${t.split(":")[1]}.json`;
-const pct = (w: number | undefined) => `${Math.round((w ?? 0) * 100)}%`;
+const WIND_BAR = "#90a4ae";
+const GUST_DOT = "#37474f";
 
 export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
   const covered = usable(forecast) && forecast.sites[site.t] != null;
@@ -160,8 +166,18 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
     day: shortDay(d.date),
     blend: d.snow,
     err: d.snow != null && d.lo != null && d.hi != null ? [d.snow - d.lo, d.hi - d.snow] : [0, 0],
-    ...Object.fromEntries(enabled.map((m) => [m.id, d.m[m.id]?.snow ?? null])),
+    // Only models used that day get a dot; the tooltip lists the rest as not used.
+    ...Object.fromEntries(enabled.map((m) => [m.id, weightOn(d, m.id) != null ? (d.m[m.id]?.snow ?? null) : null])),
+    _day: d,
   }));
+  const windRows = (blend?.days ?? []).map((d) => ({
+    day: shortDay(d.date),
+    sustained: d.wind?.max ?? null,
+    gust: d.wind?.gust ?? null,
+    _day: d,
+  }));
+  const tomorrow = blend?.days[1];
+  const loadingDays = (blend?.days ?? []).filter((d) => d.tags.includes(WIND_LOADING));
   const skill = forecast?.skill?.blend;
 
   return (
@@ -197,7 +213,7 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
               <tr>
                 <th scope="col">Day</th>
                 <th scope="col">Snow</th>
-                <th scope="col">Hi / lo</th>
+                <th scope="col">Temp · wind</th>
                 <th scope="col">Skiing</th>
               </tr>
             </thead>
@@ -211,17 +227,51 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
                       {range(d.lo, d.hi)}
                     </span>
                   </td>
-                  <td className="num">{d.tmax == null ? "–" : `${d.tmax}° / ${d.tmin}°`}</td>
+                  <td className="num">
+                    {d.tmax == null ? "–" : `${d.tmax}° / ${d.tmin}°`}
+                    {d.wind && <div className="muted small" title="Peak sustained wind and peak gust, mph">{windText(d.wind)}</div>}
+                  </td>
                   <td>
                     {d.call ? <span className={`call call-${d.call.split(" ")[0].toLowerCase()}`}>{d.call}</span> : "–"}
-                    {d.tags.filter((t) => t !== d.call).length > 0 && (
-                      <span className="muted small"> {d.tags.filter((t) => t !== d.call).join(", ")}</span>
+                    {d.tags.includes(WIND_LOADING) && (
+                      <span className="call call-wind" title="New snow plus strong wind. Weather context, not an avalanche rating.">
+                        {WIND_LOADING}
+                      </span>
+                    )}
+                    {d.tags.filter((t) => t !== d.call && t !== WIND_LOADING).length > 0 && (
+                      <span className="muted small"> {d.tags.filter((t) => t !== d.call && t !== WIND_LOADING).join(", ")}</span>
                     )}
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
+
+          {loadingDays.length > 0 && (
+            <p className="avy small">
+              <strong>{WIND_LOADING}</strong> ({loadingDays.map((d) => dayLabel(d.date, d.lead)).join(", ")}): new snow plus
+              strong wind, so likely drifting on lee slopes. This is weather context, not a danger rating. Check your{" "}
+              <a href="https://avalanche.org/" target="_blank" rel="noreferrer">local avalanche center's forecast</a>.
+            </p>
+          )}
+
+          <h3>Wind</h3>
+          <p className="muted small">
+            Bars are the peak sustained wind, dots the peak gust (mph, blended like the snow). Model wind 10 m above a grid
+            point is a rough stand-in for ridgetop wind, and the station itself sits in a sheltered clearing.
+          </p>
+          <div className="chart">
+            <ResponsiveContainer width="100%" height={120}>
+              <ComposedChart data={windRows} margin={{ top: 8, right: 12, bottom: 0, left: -18 }}>
+                <CartesianGrid stroke="#eee" vertical={false} />
+                <XAxis dataKey="day" fontSize={11} tickLine={false} interval={0} />
+                <YAxis fontSize={11} allowDecimals={false} />
+                <Tooltip content={<WindTooltip />} cursor={{ fill: "rgba(21,101,192,.06)" }} />
+                <Bar dataKey="sustained" name="Sustained" fill={WIND_BAR} radius={[4, 4, 0, 0]} maxBarSize={26} isAnimationActive={false} />
+                <Scatter dataKey="gust" name="Gust" fill={GUST_DOT} stroke="#fff" strokeWidth={1.5} isAnimationActive={false} />
+              </ComposedChart>
+            </ResponsiveContainer>
+          </div>
 
           <h3>How the models compare</h3>
           <p className="muted small">Bars are the blend with its range; dots are single models. Hover or tap a day for names.</p>
@@ -231,7 +281,7 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
                 <CartesianGrid stroke="#eee" vertical={false} />
                 <XAxis dataKey="day" fontSize={11} tickLine={false} interval={0} />
                 <YAxis unit='"' fontSize={11} allowDecimals={false} />
-                <Tooltip content={<SpreadTooltip models={models} />} cursor={{ fill: "rgba(21,101,192,.06)" }} />
+                <Tooltip content={<SpreadTooltip models={enabled} />} cursor={{ fill: "rgba(21,101,192,.06)" }} />
                 <Bar dataKey="blend" name="Blend" fill={ACCENT} fillOpacity={0.85} radius={[4, 4, 0, 0]} maxBarSize={26} isAnimationActive={false}>
                   <ErrorBar dataKey="err" width={6} strokeWidth={1.5} stroke="#1d2329" direction="y" />
                 </Bar>
@@ -252,12 +302,14 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
                 title={engine === null ? "The in-browser engine didn't load, so the blend can't be changed here." : m.about}
                 onClick={() => toggle(m.id)}
               >
-                {m.label} <span className="muted">{pct(detail.params.w[1]?.[m.id])}</span>
+                {m.label}{" "}
+                <span className="muted">{off.includes(m.id) ? "off" : (weightOn(tomorrow, m.id) ?? `${NOT_USED} tomorrow`)}</span>
               </button>
             ))}
           </div>
           <p className="muted small">
-            Tap a model to leave it out and re-blend. Percentages are each model's weight for tomorrow.
+            Tap a model to leave it out and re-blend. Percentages are each model's weight for tomorrow. A model is not used
+            on a day it doesn't fully cover (HRRR past about two days, RRFS past three, GFS while it copies HRRR).
             {off.length > 0 && (
               <>
                 {" "}
@@ -282,7 +334,9 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
               {detail.board.map((r) => (
                 <tr key={r.id}>
                   <th scope="row" title={models?.find((m) => m.id === r.id)?.about}>{labelOf(models, r.id)}</th>
-                  <td className="num">{pct(r.w1)}</td>
+                  <td className="num">
+                    {weightOn(tomorrow, r.id) ?? <span className="muted" title="This model doesn't cover tomorrow, or it's turned off">{NOT_USED}</span>}
+                  </td>
                   <td className="num">{r.mae == null ? "–" : `${r.mae.toFixed(2)}"`}</td>
                   <td>{r.n > 0 ? biasWords(r.bias) : <span className="muted">no record</span>}</td>
                   <td className="num">{r.n}</td>
@@ -307,7 +361,7 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
           <details className="small">
             <summary>How this forecast works</summary>
             <p>
-              Eight weather models each forecast precipitation and temperature at this station's elevation. Precipitation turns
+              Eight weather models each forecast precipitation, temperature, and wind at this station's elevation. Precipitation turns
               into snow with a temperature-based snow ratio: about 8:1 near freezing, up to 13:1 when it's cold, and rain above
               35°F. Every run, each model's past forecasts are graded against what this station's gauge caught. Models with
               smaller misses get much more weight. A station with a short record leans on what has worked across all Idaho
@@ -317,6 +371,11 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
             <p>
               Ski calls describe snow at the sensor: Powder is 4" or more with highs at or below 31°F; Dense is heavier, warmer
               snow; Crust risk follows a warm day or rain and a refreeze. They say nothing about avalanche danger.
+            </p>
+            <p>
+              Wind loading marks days with at least 2" of new snow that day or the day before, and a peak sustained wind of at
+              least 15 mph or gusts of at least 30 mph. It is context for reading your avalanche center's forecast, never a
+              rating. Wind isn't graded against observations yet, because the station sits in a sheltered clearing.
             </p>
           </details>
           <p className="muted small">
@@ -333,27 +392,42 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
 type TipProps = {
   active?: boolean;
   label?: string;
-  payload?: { dataKey?: string | number; value?: number | null; payload?: Record<string, unknown> }[];
+  payload?: { payload?: Record<string, unknown> }[];
   models?: { id: string; label: string }[];
 };
 
 function SpreadTooltip({ active, label, payload, models }: TipProps) {
   if (!active || !payload?.length) return null;
   const row = payload[0].payload ?? {};
-  const blend = row.blend as number | null;
-  const vals = (models ?? [])
-    .map((m) => ({ label: m.label, v: row[m.id] as number | null | undefined }))
-    .filter((x): x is { label: string; v: number } => x.v != null)
+  const day = row._day as Day | undefined;
+  const used = (models ?? []).filter((m) => weightOn(day, m.id) != null);
+  const unused = (models ?? []).filter((m) => weightOn(day, m.id) == null);
+  const vals = used
+    .map((m) => ({ m, v: day?.m[m.id]?.snow }))
+    .filter((x): x is { m: { id: string; label: string }; v: number } => x.v != null)
     .sort((a, b) => b.v - a.v);
   return (
     <div className="tip">
       <strong>{label}</strong>
-      <div>Blend {inches(blend)}</div>
-      {vals.map((x) => (
-        <div key={x.label} className="muted">
-          {x.label} {inches(x.v)}
+      <div>Blend {inches(row.blend as number | null)}</div>
+      {vals.map(({ m, v }) => (
+        <div key={m.id} className="muted">
+          {m.label} {inches(v)} · {weightOn(day, m.id)}
         </div>
       ))}
+      {unused.length > 0 && <div className="muted">Not used this day: {unused.map((m) => m.label).join(", ")}</div>}
+    </div>
+  );
+}
+
+function WindTooltip({ active, label, payload }: TipProps) {
+  if (!active || !payload?.length) return null;
+  const day = payload[0].payload?._day as Day | undefined;
+  return (
+    <div className="tip">
+      <strong>{label}</strong>
+      <div>{windText(day?.wind)}</div>
+      {day?.wind && <div className="muted">Average {Math.round(day.wind.mean)} mph</div>}
     </div>
   );
 }

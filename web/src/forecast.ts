@@ -38,7 +38,9 @@ export type ForecastIndex = {
   warnings?: Record<string, string>;
 };
 
-export type ModelDay = { snow: number; precip: number; tmax?: number; tmin?: number };
+export type ModelDay = { snow: number; precip: number; tmax?: number; tmin?: number; wind?: number; gust?: number };
+/** Blended wind for a day: mph; `dir` is where it blows from, in degrees. */
+export type WindDay = { mean: number; max: number; gust: number | null; dir: number | null };
 export type Day = {
   date: string;
   lead: number;
@@ -53,7 +55,10 @@ export type Day = {
   agree: Agreement | null;
   call: Call | null;
   tags: string[];
+  wind?: WindDay | null;
   m: Record<string, ModelDay>;
+  /** Effective weight of each model used this day (sums to 1). A model missing here isn't used this day. */
+  w?: Record<string, number>;
 };
 export type Window = { from: number; hours: number; snow: number; lo: number; hi: number };
 export type Blend = { at: number; days: Day[]; next72: Window | null; h0: number; hourly: (number | null)[]; used: string[] };
@@ -69,8 +74,9 @@ export type BoardRow = {
   tmin_bias: number | null;
   n3: number;
   mae3: number | null;
-  w1: number;
-  w3: number;
+  /** Effective weight tomorrow / on day 3; null when the model isn't used that day. */
+  w1: number | null;
+  w3: number | null;
 };
 export type Detail = {
   t: string;
@@ -118,7 +124,8 @@ export function openMeteoUrl(s: { lat: number; lon: number; elev: number }, mode
     latitude: s.lat.toFixed(4),
     longitude: s.lon.toFixed(4),
     elevation: String(Math.round(s.elev * 0.3048)),
-    hourly: "precipitation,temperature_2m",
+    hourly: "precipitation,temperature_2m,wind_speed_10m,wind_gusts_10m,wind_direction_10m",
+    wind_speed_unit: "mph",
     models: models.join(","),
     past_days: "1",
     forecast_days: "8",
@@ -186,6 +193,32 @@ export const AGREE_WORDS: Record<Agreement, string> = {
   medium: "Some spread",
   low: "Models disagree",
 };
+
+const COMPASS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+
+/** 8-point compass for a direction in degrees (where the wind blows from). 350° and 10° are both N. */
+export function compass(deg: number | null | undefined): string {
+  if (deg == null || !Number.isFinite(deg)) return "";
+  return COMPASS[Math.round((((deg % 360) + 360) % 360) / 45) % 8];
+}
+
+/** "SW 15, gusts 30" (peak sustained and peak gust, mph). */
+export function windText(w: WindDay | null | undefined): string {
+  if (!w) return "–";
+  const dir = compass(w.dir);
+  const base = `${dir ? `${dir} ` : ""}${Math.round(w.max)}`;
+  return w.gust != null ? `${base}, gusts ${Math.round(w.gust)}` : base;
+}
+
+export const NOT_USED = "not used";
+
+/** A model's weight on a day as "35%", or null when it isn't used that day (it doesn't cover the day). */
+export function weightOn(day: Day | undefined, id: string): string | null {
+  const w = day?.w?.[id];
+  return w == null ? null : `${Math.round(w * 100)}%`;
+}
+
+export const WIND_LOADING = "Wind loading";
 
 export const labelOf = (models: ModelMeta[] | undefined, id: string) => models?.find((m) => m.id === id)?.label ?? id;
 
