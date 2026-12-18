@@ -50,7 +50,7 @@ don't account for *where the user is* or *how far they're willing to drive*.
 |---|---|
 | Drive time from the user's exact location | Needs a live routing call per visitor. The free router can't take that load, and hubs cover most users. See DECISIONS #2. |
 | Avalanche danger | Must come from avalanche centers with care and attribution. Showing it wrong is a safety risk. Planned as Phase 3 (see Roadmap and DECISIONS #8). |
-| Weather forecast | High value, but a separate integration. Planned for Phase 1. |
+| Weather forecast | High value, but a separate integration. Planned for Phase 1 (shipped for Idaho, see Roadmap). |
 | Freeze/thaw / crust flag | Needs hourly temperature data, while V1 is daily only. Planned for Phase 1. |
 | Winter road closures | No reliable cross-state source. Flagged in the UI copy instead. |
 | Accounts, favorites, alerts | No evidence of need yet. Shareable URLs cover "save this view." |
@@ -64,6 +64,7 @@ don't account for *where the user is* or *how far they're willing to drive*.
 | Engagement | Shared URLs opened (`?site=` present on landing) | Tracked |
 | Quality | % of stations reporting within 48 h | > 95% (shown in `meta.json`) |
 | Reliability | Successful scheduled data refreshes | > 98% |
+| Forecast accuracy | Blended next-day precipitation error (MAE, wet days) vs. the best single model, walk-forward over the last 60 days, all forecast stations (`skill.blend` in `forecast.json`) | Blend ≤ best single model; track monthly |
 
 Analytics are not wired in yet. Adding privacy-friendly page analytics (e.g., Plausible) is a V1.1 task.
 
@@ -86,7 +87,7 @@ Phases build toward the long-term vision: **snow → conditions → safety**.
 | **72-hour new snow from hourly data** (`metric=new72`) | Replaces the V1 3-day *daily* depth change. Sum hourly depth gains, smoothed to ignore ±1" sensor jitter, and cross-check with SWE gain. Also 24 h and 48 h. | Pipeline: hourly SNWD/WTEQ fetch |
 | **Shareable links for the new metric** | URL state already ships in V1 (`?from=&hours=&metric=&site=`). Add `new72` (and `new24`/`new48`) as valid `metric` values, and keep old links working. | 72 h new snow |
 | **Freeze/thaw / crust flag** | From hourly air temperature: flag sites where it went above 32°F then back below within the last 72 h (likely melt-freeze crust), with hours above freezing as the strength. Show as a badge on the list and the detail view. Copy should say "likely crust at the sensor," not a slope guarantee. | Pipeline: hourly TOBS fetch |
-| **NWS forecast per site** | Use the National Weather Service API (`api.weather.gov`, free, no key) gridpoint forecast at each station's lat/lon: next 3 days of snow amount, temperature high/low, and wind. Show "forecast new snow (3 days)" as a ranking option. Precompute in the scheduled job so the site stays static. | Pipeline: NWS integration, caching gridpoint lookups |
+| **Forecast per site** ✅ *Shipped for Idaho (Dec 2026)* | Changed from the NWS gridpoint forecast to a **verified multi-model blend** (DECISIONS #10-13): eight models via Open-Meteo, weighted by each model's record against the station's own gauge, with a range from model spread and a daily ski call. "Forecast snow (3 days)" is a ranking option (`metric=fcst3`). Precomputed in the scheduled job; the browser re-blends the latest run on Refresh. Next: more states, wind. | Rust engine (`engine/`), Open-Meteo Forecast and Previous Runs APIs |
 | Analytics | Privacy-friendly page analytics to measure the success metrics above. | — |
 
 ### Phase 2: History and reach

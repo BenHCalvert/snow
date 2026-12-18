@@ -64,3 +64,53 @@ and conversations with avalanche centers.
 and compute the metrics in `pipeline/metrics.py` with unit tests (sensor-jitter smoothing, missing hours).
 **Trade-offs:** It adds roughly a few minutes to each scheduled run and makes the pipeline more complex. It's still well
 within GitHub Actions limits.
+
+### 10. Forecast: a verified multi-model blend from Open-Meteo, not the NWS point forecast
+**Context:** The Phase 1 plan was the National Weather Service gridpoint forecast per site. That is one product (the
+NWS's own blend), so it can't say how confident it is or which model to trust at a given station. Mountain snow
+forecasts differ a lot between models, and the differences are the useful part.
+**Decision:** Pull hourly precipitation and temperature from eight models (HRRR, RRFS, NBM, ECMWF IFS, ECMWF AIFS, GFS,
+ICON, GEM) through Open-Meteo, which serves them all with one free, keyless API, downscaled to the station's elevation.
+Blend them with weights earned by each model's record at that station, and show the spread between models as the range.
+**Trade-offs:** More moving parts than one NWS call, and we own the snow-ratio and blending math (so we test it). Open-Meteo
+is a free tier with rate limits and a CC BY 4.0 attribution requirement, which the UI and README carry. We lose the NWS's
+human forecaster edits. In exchange: model spread is a real confidence signal, every model is graded where it matters,
+and the same request works for any station in the West.
+**Revisit when:** Open-Meteo's free tier no longer fits (paid API, or self-hosting its open-source server), or users ask
+for NWS text forecasts and hazards alongside.
+
+### 11. One Rust engine, run natively in the pipeline and as WebAssembly in the browser
+**Context:** The blend runs in two places: the scheduled job (all stations, with verification) and the browser (re-blend
+the latest model run on Refresh, and let people turn models off). Two implementations, one in Python and one in
+TypeScript, would drift.
+**Decision:** Write the forecast math once in Rust (`engine/`). The Action runs it as a CLI; the site loads the same
+code compiled to WebAssembly, lazily, only when a forecast panel opens. A test checks that the WASM build reproduces the
+native output exactly.
+**Trade-offs:** A third toolchain (Rust, wasm-bindgen) in a repo that was Python and TypeScript, and a slower first CI build
+(cached after). The WASM file adds ~100-200 KB, loaded on demand. If it fails to load, the page shows the published
+forecast. Python stays the fetcher, standard library only.
+**Revisit when:** the browser side needs nothing beyond what the published JSON holds, at which point the WASM build could
+go and the engine stays a CLI.
+
+### 12. Stateless, rolling-window verification against SNOTEL
+**Context:** Grading models needs their past forecasts and what fell. Storing forecasts daily would mean a
+database or committing data to the repo, which breaks decision #1.
+**Decision:** Every run recomputes skill from scratch over the last 60 days: past forecasts by lead day come from
+Open-Meteo's Previous Runs API, observed precipitation from each station's gauge (`PREC` tomorrow minus `PREC` today).
+Only wet days count. The history request is the expensive one (about 21 Open-Meteo calls per station), so it is fetched
+once per day and kept in the Action's cache, which is a rate-limit memo, not state: delete it and the next run rebuilds
+the same result.
+**Trade-offs:** We are limited to what the Previous Runs API keeps, and a 60-day window forgets last season. Gauges under-catch
+blowing snow, so every model can look wet or dry at a windy site; the blend still ranks models correctly relative to
+the gauge. In exchange: no database, no commits, $0, and a bad day of data can't corrupt anything permanently.
+**Revisit when:** we want season-over-season skill or per-storm-type weights. That needs a small store of graded results.
+
+### 13. Idaho first
+**Context:** About 840 SNOTEL stations in the West. Grading eight models at each one costs Open-Meteo calls, and the free
+tier is about 10,000 a day.
+**Decision:** Forecast the ~85 Idaho stations first, where I ski and can check the output against what I see. The state
+list is one setting (`FORECAST_STATES` in `pipeline/build_forecast.py`).
+**Trade-offs:** The "Forecast snow" ranking is blank outside Idaho, and the UI says so. About 3,000 calls a day leaves
+room to grow.
+**Revisit when:** the forecast holds up through a few Idaho storms. Next: Oregon, Montana, Wyoming, Utah, then the rest,
+checking the call budget at each step.

@@ -6,10 +6,15 @@
 (see the [roadmap](docs/PRODUCT.md#roadmap)).*
 
 A map of every SNOTEL snow station in the western US, filtered by how far you're willing to drive and
-ranked by snow depth, new snow, or percent of normal. A daily snapshot is rebuilt every few hours, and the page tops it
-up with live hourly readings from the NRCS when you open it or tap Refresh, so storm totals are current to the hour.
+ranked by snow depth, new snow, percent of normal, or **forecast snow**. A daily snapshot is rebuilt every few hours, and
+the page tops it up with live hourly readings from the NRCS when you open it or tap Refresh, so storm totals are current
+to the hour.
 
-**Live site:** https://benhcalvert.github.io/snow/ · **Example:** [4 hours from Boise, ranked by % of normal](https://benhcalvert.github.io/snow/?from=boise&hours=4&metric=pctMed)
+The forecast blends eight weather models and grades itself: every model's past forecasts are checked against each
+station's own precipitation gauge, and the models that have been right lately get more say. It covers Idaho for now.
+
+**Live site:** https://benhcalvert.github.io/snow/ · **Examples:** [4 hours from Boise, ranked by forecast snow](https://benhcalvert.github.io/snow/?from=boise&hours=4&metric=fcst3) ·
+[ranked by % of normal](https://benhcalvert.github.io/snow/?from=boise&hours=4&metric=pctMed)
 
 ![Map of SNOTEL sites within 4 hours of Boise, ranked by snow depth](docs/img/map.png)
 
@@ -38,6 +43,10 @@ This project is a case study in going from a personal pain point to a scoped, sh
 NRCS AWDB API ──(every 3 h, GitHub Actions)──▶ pipeline/build_data.py ──▶ static JSON ──▶ React + MapLibre site (GitHub Pages)
 NRCS AWDB API ──(hourly values, fetched in the browser on open and on Refresh)──────────────▲
 OSRM router ──(one-time)──▶ pipeline/build_drive_times.py ──▶ drive times from 15 hub cities (committed)
+
+Open-Meteo (8 models: forecast + past runs) ─┐
+NRCS AWDB (observed precip, temps) ──────────┴─(every 3 h)─▶ pipeline/build_forecast.py ─▶ snow-engine (Rust CLI) ─▶ forecast JSON
+Open-Meteo (latest run, on Refresh) ─▶ snow-engine (same Rust code, compiled to WebAssembly, in the browser) ─▶ detail view
 ```
 
 - **No backend, $0 to run.** A scheduled GitHub Action fetches data for ~840 stations, writes JSON, and deploys.
@@ -48,6 +57,33 @@ OSRM router ──(one-time)──▶ pipeline/build_drive_times.py ──▶ dr
 - **Data quality is handled explicitly:** stale stations fade out, sensor noise is explained in the UI, and the metric
   logic is unit-tested (`pipeline/tests`).
 
+### The forecast
+
+`engine/` is a small Rust crate that does all the forecast math, with one tested implementation used in two places:
+natively in the scheduled job, and as WebAssembly in the browser.
+
+1. **Eight models, one station at a time.** Hourly precipitation and temperature from HRRR, RRFS, NBM, ECMWF IFS,
+   ECMWF AIFS, GFS, ICON, and GEM via [Open-Meteo](https://open-meteo.com/), downscaled to each station's elevation.
+2. **Snow from water.** Each hour's precipitation becomes snow with a temperature-based snow ratio (8:1 near freezing,
+   up to 13:1 when cold, rain above 35°F). The ratio is deliberately conservative: SNOTEL measures settled snow.
+3. **Grade every model against the gauge.** The Previous Runs API gives what each model forecast 1 to 5 days ahead;
+   SNOTEL's precipitation gauge gives what fell. Over a rolling 60 days the engine computes, per station, model, and
+   lead day, the typical miss on wet days and the wet/dry bias.
+4. **Weight by skill, shrunk toward priors.** Smaller misses earn more weight; with few graded days the weights stay
+   near lead-time defaults (short-range US models for days 0-1, ECMWF and AIFS from day 3). Consistent wet or dry bias
+   is partly corrected, within caps.
+5. **Blend with a range.** The forecast is the weighted mean; the range is the models' weighted 20th-80th percentile,
+   so a wide range means low confidence. Each day gets a plain call: Powder, Dense, Rain risk, Crust risk, Stayed cold.
+   None of it is an avalanche rating ([decision #8](docs/DECISIONS.md)).
+6. **Honest scorecard.** A walk-forward test re-blends each past day using only what was known before it, and compares
+   the blend's next-day miss with the best single model's.
+
+In the browser, Refresh pulls the latest model run for the open station from Open-Meteo and re-blends it with the
+published weights in WebAssembly, so the detail view is current even when the scheduled job runs late. You can also
+turn models off to see how the blend moves. If the engine or Open-Meteo is unavailable, the page shows the published
+forecast, and a failed fetch in the scheduled job republishes the last good forecast (under a day old) or marks the
+forecast unavailable without failing the deploy.
+
 ## Run it locally
 
 ```bash
@@ -55,8 +91,22 @@ python3 pipeline/build_data.py                 # ~5 min; writes web/public/data/
 # (optional, slow) python3 pipeline/build_drive_times.py   # rebuild drive times
 cd web && npm install && npm run dev           # http://localhost:5173
 python3 -m unittest discover -s pipeline/tests # pipeline tests
-cd web && npm test                             # front-end tests (live hourly data logic)
+cd web && npm test                             # front-end tests (live hourly data, forecast helpers)
 ```
+
+The forecast engine (Rust 1.80+):
+
+```bash
+cd engine && cargo test                         # engine unit + end-to-end tests
+cargo build --release --manifest-path engine/Cargo.toml
+python3 pipeline/build_forecast.py              # after build_data.py; writes forecast.json + forecast/
+# WebAssembly for the browser (optional locally; the page falls back to the published forecast without it):
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version "$(grep -A1 '^name = "wasm-bindgen"$' engine/Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')"
+cd web && npm run build:engine                  # writes web/public/engine/
+```
+
+`SNOW_WRITE_FIXTURES=1 cargo test` (in `engine/`) regenerates the front end's test fixtures from real engine output.
 
 Tip: `python3 pipeline/build_data.py --states ID,OR` builds a smaller dataset in under a minute.
 
@@ -66,6 +116,7 @@ Tip: `python3 pipeline/build_data.py --states ID,OR` builds a smaller dataset in
 |---|---|
 | `web/` | React + TypeScript + MapLibre GL + Recharts front end (Vite) |
 | `pipeline/` | Python (standard library only) data pipeline and tests |
+| `engine/` | Rust forecast engine: snow ratio, model verification, weights, blend. CLI for the pipeline, WASM for the browser |
 | `.github/workflows/deploy.yml` | Scheduled refresh + GitHub Pages deploy |
 | `docs/` | Product brief, decision log, research plan, screenshots |
 | `.claude/skills/snotel-data/` | A Claude skill + CLI (`snotel.py`) for ad-hoc SNOTEL queries (see below) |
@@ -73,6 +124,9 @@ Tip: `python3 pipeline/build_data.py --states ID,OR` builds a smaller dataset in
 ## Data sources and credits
 
 - Snow data: [USDA NRCS SNOTEL](https://www.nrcs.usda.gov/wps/portal/wcc/home/) via the AWDB REST API (public domain)
+- Weather models: [Weather data by Open-Meteo.com](https://open-meteo.com/), licensed
+  [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Model output comes from NOAA (HRRR, RRFS, NBM, GFS),
+  ECMWF (IFS, AIFS), DWD (ICON), and Environment and Climate Change Canada (GEM); the blend and verification are ours
 - Drive times: [OSRM](https://project-osrm.org/) on OpenStreetMap data, summer road network (check winter closures!)
 - Basemap: [OpenFreeMap](https://openfreemap.org/) / [OpenMapTiles](https://openmaptiles.org/) © OpenStreetMap contributors
 - Shaded relief: [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) (USGS 3DEP, SRTM, and other public elevation data)
