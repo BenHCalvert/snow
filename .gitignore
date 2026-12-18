@@ -1,0 +1,7 @@
+__pycache__/
+*.tsbuildinfo
+# Forecast step's Open-Meteo history cache (restored by the Action; safe to delete)
+.cache/
+engine/target/
+# WASM build of engine/ (npm run build:engine)
+web/public/engine/
