@@ -12,12 +12,19 @@ use serde_json::Value;
 use crate::model::{DUPLICATES, MODELS};
 use crate::time::{interval_day, local_day, parse_utc, HOUR};
 
-/// One model's hourly precipitation (inches, sum over the preceding hour) and 2 m temperature (°F, instant).
+/// One model's hourly precipitation (inches, sum over the preceding hour), 2 m temperature (°F, instant), and
+/// 10 m wind: sustained speed and gusts (mph) and the direction it blows from (degrees). Wind is optional.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Series {
     pub p: Vec<Option<f64>>,
     #[serde(default)]
     pub t: Vec<Option<f64>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ws: Vec<Option<f64>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wg: Vec<Option<f64>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wd: Vec<Option<f64>>,
 }
 
 impl Series {
@@ -26,6 +33,15 @@ impl Series {
     }
     pub fn temp(&self, i: usize) -> Option<f64> {
         self.t.get(i).copied().flatten()
+    }
+    pub fn wind(&self, i: usize) -> Option<f64> {
+        self.ws.get(i).copied().flatten()
+    }
+    pub fn gust(&self, i: usize) -> Option<f64> {
+        self.wg.get(i).copied().flatten()
+    }
+    pub fn wind_dir(&self, i: usize) -> Option<f64> {
+        self.wd.get(i).copied().flatten()
     }
     /// Temperature over the hour ending at `i`: the mean of its two ends when both exist.
     pub fn temp_over_hour(&self, i: usize) -> Option<f64> {
@@ -85,9 +101,11 @@ impl Hourly {
                     s.p[i] = None;
                 }
             }
-            for i in 0..s.t.len() {
-                if dup_days.contains(&local_day(t0 + i as i64 * HOUR, offset_s)) {
-                    s.t[i] = None;
+            for v in [&mut s.t, &mut s.ws, &mut s.wg, &mut s.wd] {
+                for (i, x) in v.iter_mut().enumerate() {
+                    if dup_days.contains(&local_day(t0 + i as i64 * HOUR, offset_s)) {
+                        *x = None;
+                    }
                 }
             }
         }
@@ -136,7 +154,8 @@ pub fn parse_open_meteo(v: &Value) -> Result<Parsed, String> {
 }
 
 impl Parsed {
-    /// Build an [`Hourly`] from one precipitation variable and one temperature variable.
+    /// Build an [`Hourly`] from one precipitation variable and one temperature variable (plus 10 m wind, when the
+    /// variables are the current forecast's and the response has it).
     pub fn hourly(&self, precip_var: &str, temp_var: &str) -> Hourly {
         let mut m = BTreeMap::new();
         for model in MODELS {
@@ -146,7 +165,18 @@ impl Parsed {
             if p.iter().all(Option::is_none) {
                 continue;
             }
-            m.insert(model.id.to_string(), Series { p: p.clone(), t: t.cloned().unwrap_or_default() });
+            let var =
+                |name: &str| self.vars.get(&(name.to_string(), model.id.to_string())).cloned().unwrap_or_default();
+            m.insert(
+                model.id.to_string(),
+                Series {
+                    p: p.clone(),
+                    t: t.cloned().unwrap_or_default(),
+                    ws: if precip_var == "precipitation" { var("wind_speed_10m") } else { vec![] },
+                    wg: if precip_var == "precipitation" { var("wind_gusts_10m") } else { vec![] },
+                    wd: if precip_var == "precipitation" { var("wind_direction_10m") } else { vec![] },
+                },
+            );
         }
         Hourly { t0: self.t0, m }
     }
@@ -191,6 +221,8 @@ mod tests {
                 "time": ["2026-12-18T07:00", "2026-12-18T08:00", "2026-12-18T09:00"],
                 "precipitation_gfs_seamless": [0.1, null, 0.2],
                 "temperature_2m_gfs_seamless": [20.0, 21.0, 22.0],
+                "wind_speed_10m_gfs_seamless": [12.0, null, 20.0],
+                "wind_direction_10m_gfs_seamless": [225.0, 230.0, 240.0],
                 "precipitation_ecmwf_aifs025_single": [0.0, 0.05, 0.1],
                 "precipitation_previous_day1_gfs_seamless": [0.3, 0.3, 0.3],
                 "precipitation_nam_conus": [9.0, 9.0, 9.0],
@@ -205,7 +237,10 @@ mod tests {
         assert_eq!(h.t0, parse_utc("2026-12-18T07:00").unwrap());
         assert_eq!(h.m["gfs_seamless"].p, vec![Some(0.1), None, Some(0.2)]);
         assert_eq!(h.m["gfs_seamless"].temp(2), Some(22.0));
-        // AIFS has precipitation but no temperature here: kept, with an empty temperature series.
+        assert_eq!(h.m["gfs_seamless"].ws, vec![Some(12.0), None, Some(20.0)]);
+        assert_eq!(h.m["gfs_seamless"].wind_dir(0), Some(225.0));
+        assert!(h.m["gfs_seamless"].wg.is_empty()); // no gusts in this response
+                                                    // AIFS has precipitation but no temperature here: kept, with an empty temperature series.
         assert!(h.m["ecmwf_aifs025_single"].t.is_empty());
         // Unknown models (NAM) and variables we didn't ask for are ignored.
         assert_eq!(h.m.len(), 2);
@@ -235,7 +270,7 @@ mod tests {
 
     #[test]
     fn temperature_over_an_hour_averages_its_ends() {
-        let s = Series { p: vec![], t: vec![Some(20.0), Some(24.0), None] };
+        let s = Series { t: vec![Some(20.0), Some(24.0), None], ..Default::default() };
         assert_eq!(s.temp_over_hour(1), Some(22.0));
         assert_eq!(s.temp_over_hour(0), Some(20.0));
         assert_eq!(s.temp_over_hour(2), Some(24.0));
@@ -249,8 +284,11 @@ mod tests {
         let mut h = Hourly {
             t0,
             m: BTreeMap::from([
-                ("ncep_hrrr_conus".into(), Series { p: hrrr, t: vec![] }),
-                ("gfs_seamless".into(), Series { p: gfs, t: vec![Some(20.0); 48] }),
+                ("ncep_hrrr_conus".into(), Series { p: hrrr, ..Default::default() }),
+                (
+                    "gfs_seamless".into(),
+                    Series { p: gfs, t: vec![Some(20.0); 48], ws: vec![Some(10.0); 48], ..Default::default() },
+                ),
             ]),
         };
         h.drop_duplicate_days(-7 * HOUR);
@@ -258,5 +296,7 @@ mod tests {
         assert!(g.p[..23].iter().all(Option::is_none), "first local day matched HRRR");
         assert_eq!(g.precip(30), Some(0.5));
         assert_eq!(g.temp(30), Some(20.0));
+        assert!(g.ws[..23].iter().all(Option::is_none), "wind is dropped with the rest of the day");
+        assert_eq!(g.wind(30), Some(10.0));
     }
 }

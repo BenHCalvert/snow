@@ -59,11 +59,15 @@ def location_params(stations):
     }
 
 
+FORECAST_HOURLY = "precipitation,temperature_2m,wind_speed_10m,wind_gusts_10m,wind_direction_10m"
+
+
 def forecast_query(stations, models, past_days=1, forecast_days=8):
-    """Hourly precipitation and temperature for every model. past_days=1 and 8 forecast days cover today and the
-    next 6 full local days even though the clock is GMT."""
-    return {**location_params(stations), "hourly": "precipitation,temperature_2m", "models": ",".join(models),
-            "past_days": past_days, "forecast_days": forecast_days, **COMMON}
+    """Hourly precipitation, temperature, and 10 m wind for every model. past_days=1 and 8 forecast days cover
+    today and the next 6 full local days even though the clock is GMT. 5 variables x 8 models = ~4 calls a
+    station."""
+    return {**location_params(stations), "hourly": FORECAST_HOURLY, "models": ",".join(models),
+            "past_days": past_days, "forecast_days": forecast_days, "wind_speed_unit": "mph", **COMMON}
 
 
 def history_query(stations, models, start, end, leads=5):

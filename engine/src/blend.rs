@@ -1,18 +1,21 @@
 //! Blend several models into one forecast with a range, hour by hour and day by day.
 //!
-//! * Each hour, the blend is the weighted mean of the models that cover that hour, after each model's
-//!   corrections. Models that don't reach an hour drop out of it (their weight is renormalized away); they
-//!   never count as zero.
+//! * Each hour, the blend is the weighted mean of the models that cover that hour's whole day, after each
+//!   model's corrections. A model that doesn't cover a day (HRRR past ~2 days, RRFS's partial last day, GFS on
+//!   days it only copies HRRR) gets no weight that day; the others are renormalized. It never counts as zero.
+//!   Each day publishes these effective weights (`Day::w`).
 //! * A day's snow is the sum of its blended hours. The range is the weighted 20th-80th percentile of the
 //!   models' own daily totals, so it shows how much the models disagree.
 //! * Temperatures are the weighted mean of the models' daily max and min.
+//! * Wind: weighted mean of the models' daily mean and peak sustained speed and peak gust, and a prevailing
+//!   direction from a circular mean weighted by blend weight times speed.
 
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 use crate::calls::{calls, Call, DayInput, RAIN_IN};
-use crate::daily::{daily, DayAgg, MIN_PRECIP_HOURS};
+use crate::daily::{circular_mean, daily, daily_wind, DayAgg, WindAgg, MIN_PRECIP_HOURS};
 use crate::hourly::Hourly;
 use crate::obs::ObsDay;
 use crate::slr::split;
@@ -49,6 +52,34 @@ pub struct ModelDay {
     pub tmax: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none", default)]
     pub tmin: Option<f64>,
+    /// Peak sustained wind and peak gust, mph.
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub wind: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub gust: Option<f64>,
+}
+
+/// Blended wind for a day: mph, and the direction it blows from in degrees.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct WindDay {
+    pub mean: f64,
+    pub max: f64,
+    pub gust: Option<f64>,
+    pub dir: Option<f64>,
+}
+
+/// Weighted blend of models' daily wind. `items` are (model's day, blend weight); weights are renormalized over
+/// the models that have wind for the day, and over those with gusts for the gust.
+pub fn blend_wind(items: &[(WindAgg, f64)]) -> Option<WindDay> {
+    let tw: f64 = items.iter().map(|x| x.1).sum();
+    if tw <= 0.0 {
+        return None;
+    }
+    let mean = items.iter().map(|(a, w)| a.mean * w).sum::<f64>() / tw;
+    let max = items.iter().map(|(a, w)| a.max * w).sum::<f64>() / tw;
+    let gust = weighted_mean(items.iter().filter_map(|(a, w)| a.gust.map(|g| (g, *w))));
+    let dir = circular_mean(&items.iter().filter_map(|(a, w)| a.dir.map(|d| (d, w * a.mean))).collect::<Vec<_>>());
+    Some(WindDay { mean: mean.round(), max: max.round(), gust: gust.map(f64::round), dir: dir.map(f64::round) })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -69,8 +100,14 @@ pub struct Day {
     pub agree: Option<Agreement>,
     pub call: Option<Call>,
     pub tags: Vec<String>,
+    /// Blended wind.
+    #[serde(default)]
+    pub wind: Option<WindDay>,
     /// Each model that covers the whole day.
     pub m: BTreeMap<String, ModelDay>,
+    /// Effective blend weight of each model used this day (sums to 1). Models absent here aren't used this day.
+    #[serde(default)]
+    pub w: BTreeMap<String, f64>,
 }
 
 /// New snow over a window starting at the next hour.
@@ -185,14 +222,24 @@ pub fn blend(h: &Hourly, p: &Params, ctx: &Context, now: i64, disabled: &[String
         })
         .collect();
 
+    // Each model's own daily totals, with its corrections, and its daily wind.
+    let model_days: Vec<BTreeMap<i64, DayAgg>> =
+        models.iter().map(|(id, s)| daily(s, h.t0, off, |d| p.adjust(id, lead_of_day(d)))).collect();
+    let model_wind: Vec<BTreeMap<i64, WindAgg>> = models.iter().map(|(_, s)| daily_wind(s, h.t0, off)).collect();
+    // Does model k cover local day `day`? Hours of a day only blend the models that cover the whole day, so the
+    // day's weights are honest. Days nobody covers fully (the ends of the window) fall back to any model.
+    let covers = |k: usize, day: i64| model_days[k].get(&day).is_some_and(|d| d.snow.is_some());
+
     // Hourly blend.
     let blended: Vec<Option<HourVal>> = (0..n)
         .map(|i| {
-            let lead = lead_of_day(interval_day(h.stamp(i), off));
+            let day = interval_day(h.stamp(i), off);
+            let lead = lead_of_day(day);
+            let any_cover = (0..models.len()).any(|k| covers(k, day));
             let mut acc = HourVal::default();
             let mut tw = 0.0;
-            for ((id, _), vals) in models.iter().zip(&per_model) {
-                let w = p.weight(id, lead);
+            for (k, ((id, _), vals)) in models.iter().zip(&per_model).enumerate() {
+                let w = if !any_cover || covers(k, day) { p.weight(id, lead) } else { 0.0 };
                 if let (Some(v), true) = (vals[i], w > 0.0) {
                     acc.snow += w * v.snow;
                     acc.snow_water += w * v.snow_water;
@@ -210,10 +257,6 @@ pub fn blend(h: &Hourly, p: &Params, ctx: &Context, now: i64, disabled: &[String
         })
         .collect();
 
-    // Each model's own daily totals, with its corrections.
-    let model_days: Vec<BTreeMap<i64, DayAgg>> =
-        models.iter().map(|(id, s)| daily(s, h.t0, off, |d| p.adjust(id, lead_of_day(d)))).collect();
-
     let mut days = Vec::new();
     let mut inputs = Vec::new();
     for lead in 0..LEADS as i64 {
@@ -230,14 +273,23 @@ pub fn blend(h: &Hourly, p: &Params, ctx: &Context, now: i64, disabled: &[String
         let (mut wet_w, mut all_w) = (0.0, 0.0);
         let mut tmaxes = Vec::new();
         let mut tmins = Vec::new();
-        for ((id, _), md) in models.iter().zip(&model_days) {
+        let mut winds = Vec::new();
+        let mut used_w = BTreeMap::new();
+        for (k, ((id, _), md)) in models.iter().zip(&model_days).enumerate() {
             let w = p.weight(id, lead);
+            let wind = model_wind[k].get(&day).copied();
+            if let Some(a) = wind.filter(|_| w > 0.0) {
+                winds.push((a, w));
+            }
             let Some(d) = md.get(&day) else { continue };
             if let (Some(x), Some(n_)) = (d.tmax, d.tmin) {
                 tmaxes.push((x, w));
                 tmins.push((n_, w));
             }
             let (Some(s), Some(pr)) = (d.snow, d.precip) else { continue };
+            if w > 0.0 {
+                used_w.insert((*id).clone(), w);
+            }
             snows.push((s, w));
             all_w += w;
             if d.rain.unwrap_or(0.0) >= RAIN_IN {
@@ -245,9 +297,20 @@ pub fn blend(h: &Hourly, p: &Params, ctx: &Context, now: i64, disabled: &[String
             }
             m.insert(
                 (*id).clone(),
-                ModelDay { snow: round1(s), precip: round2(pr), tmax: d.tmax.map(round1), tmin: d.tmin.map(round1) },
+                ModelDay {
+                    snow: round1(s),
+                    precip: round2(pr),
+                    tmax: d.tmax.map(round1),
+                    tmin: d.tmin.map(round1),
+                    wind: wind.map(|a| a.max.round()),
+                    gust: wind.and_then(|a| a.gust).map(f64::round),
+                },
             );
         }
+        let total_w: f64 = used_w.values().sum();
+        let day_w: BTreeMap<String, f64> =
+            used_w.into_iter().map(|(id, w)| (id, (w / total_w * 1000.0).round() / 1000.0)).collect();
+        let wind = blend_wind(&winds);
         let lo = weighted_percentile(&snows, 0.2);
         let hi = weighted_percentile(&snows, 0.8);
         // The blend is a weighted mean, so keep it inside its own range when the percentiles are tight.
@@ -269,6 +332,8 @@ pub fn blend(h: &Hourly, p: &Params, ctx: &Context, now: i64, disabled: &[String
             tmax,
             tmin,
             ratio,
+            wind_max: wind.map(|w| w.max),
+            gust: wind.and_then(|w| w.gust),
         });
         days.push(Day {
             date: date_string(day),
@@ -287,7 +352,9 @@ pub fn blend(h: &Hourly, p: &Params, ctx: &Context, now: i64, disabled: &[String
             },
             call: None,
             tags: vec![],
+            wind,
             m,
+            w: day_w,
         });
     }
     for (d, v) in days.iter_mut().zip(calls(&inputs, ctx.prev, ctx.recent)) {
@@ -346,7 +413,7 @@ mod tests {
     const MST: i64 = -7 * HOUR;
 
     fn flat(n: usize, p: f64, t: f64) -> Series {
-        Series { p: vec![Some(p); n], t: vec![Some(t); n] }
+        Series { p: vec![Some(p); n], t: vec![Some(t); n], ..Default::default() }
     }
 
     /// 9 days of hours from local midnight Dec 17 (07:00 UTC), like a past_days=1 forecast_days=8 request.
@@ -409,6 +476,74 @@ mod tests {
         assert!(b.days[0].snow.unwrap() > 6.0);
         assert_eq!(b.days[0].lo, Some(0.0));
         assert_eq!(b.days[0].agree, Some(Agreement::Low));
+    }
+
+    #[test]
+    fn a_model_missing_for_a_day_gets_no_weight_that_day() {
+        // GFS copies HRRR on the first two days (nulled), then has its own forecast.
+        let mut gfs = flat(216, 0.03, 24.0);
+        for i in 0..48 {
+            gfs.p[i] = None;
+            gfs.t[i] = None;
+        }
+        let mut rrfs = flat(216, 0.01, 24.0);
+        for v in rrfs.p.iter_mut().skip(60) {
+            *v = None; // partial third day (Sat), nothing after
+        }
+        let h = hourly(&[("gfs_seamless", gfs), ("ecmwf_ifs025", flat(216, 0.02, 24.0)), ("ncep_rrfs_conus", rrfs)]);
+        let b = blend(&h, &Params::priors(), &ctx(), now(), &[]);
+        let sum = |d: &Day| d.w.values().sum::<f64>();
+        // Thu: GFS isn't used; the others share all the weight.
+        assert!(!b.days[0].w.contains_key("gfs_seamless"));
+        assert!((sum(&b.days[0]) - 1.0).abs() < 0.002);
+        assert!(b.days[0].snow.unwrap() < 4.8 && b.days[0].snow.unwrap() > 2.4);
+        // Sat: RRFS covers only part of the day, so it's not used at all, not even for its hours.
+        assert!(!b.days[2].w.contains_key("ncep_rrfs_conus"));
+        let ec_gfs = |d: &Day| (d.w["ecmwf_ifs025"], d.w["gfs_seamless"]);
+        let (we, wg) = ec_gfs(&b.days[2]);
+        assert!((we + wg - 1.0).abs() < 0.002);
+        let expected = we * 4.8 + wg * 7.2;
+        assert!((b.days[2].snow.unwrap() - expected).abs() < 0.11, "{:?} vs {expected}", b.days[2].snow);
+    }
+
+    #[test]
+    fn wind_blends_per_day_and_wraps_direction() {
+        let windy = |speed: f64, gust: f64, dir: f64| Series {
+            ws: vec![Some(speed); 216],
+            wg: vec![Some(gust); 216],
+            wd: vec![Some(dir); 216],
+            ..flat(216, 0.02, 24.0)
+        };
+        let h = hourly(&[("ecmwf_ifs025", windy(10.0, 20.0, 350.0)), ("gfs_seamless", windy(10.0, 30.0, 10.0))]);
+        let mut p = Params::priors();
+        for w in p.w.iter_mut() {
+            w.insert("ecmwf_ifs025".into(), 0.5);
+            w.insert("gfs_seamless".into(), 0.5);
+        }
+        let d = &blend(&h, &p, &ctx(), now(), &[]).days[1];
+        let w = d.wind.unwrap();
+        assert_eq!((w.mean, w.max, w.gust, w.dir), (10.0, 10.0, Some(25.0), Some(0.0)));
+        assert_eq!(d.m["gfs_seamless"].gust, Some(30.0));
+        // A model without wind is left out of the wind blend, not counted as calm.
+        let h = hourly(&[("ecmwf_ifs025", windy(20.0, 30.0, 225.0)), ("gfs_seamless", flat(216, 0.02, 24.0))]);
+        assert_eq!(blend(&h, &p, &ctx(), now(), &[]).days[1].wind.unwrap().max, 20.0);
+        // No wind at all: no wind, no wind-loading tag.
+        let h = hourly(&[("ecmwf_ifs025", flat(216, 0.02, 24.0))]);
+        let b = blend(&h, &Params::priors(), &ctx(), now(), &[]);
+        assert!(b.days[1].wind.is_none() && !b.days[1].tags.contains(&"Wind loading".to_string()));
+    }
+
+    #[test]
+    fn snowy_windy_days_get_the_wind_loading_tag() {
+        let s = Series {
+            ws: vec![Some(18.0); 216],
+            wg: vec![Some(35.0); 216],
+            wd: vec![Some(240.0); 216],
+            ..flat(216, 0.02, 24.0)
+        };
+        let b = blend(&hourly(&[("ecmwf_ifs025", s)]), &Params::priors(), &ctx(), now(), &[]);
+        assert!(b.days[1].tags.contains(&"Wind loading".to_string()));
+        assert_eq!(b.days[1].call, Some(Call::Powder)); // the snow call is unchanged
     }
 
     #[test]

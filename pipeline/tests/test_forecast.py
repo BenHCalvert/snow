@@ -40,7 +40,7 @@ class Weights(unittest.TestCase):
 
     def test_query_weight_reads_the_query(self):
         q = om.forecast_query([STATION] * 20, ["a"] * 8)
-        self.assertAlmostEqual(om.query_weight(q), 20 * 1.6)
+        self.assertAlmostEqual(om.query_weight(q), 20 * 4.0)  # 5 variables x 8 models
         h = om.history_query([STATION] * 5, ["a"] * 8, "2026-10-17", "2026-12-17")
         self.assertAlmostEqual(om.query_weight(h), 5 * 4.8 * 62 / 14)
 
@@ -53,6 +53,14 @@ class Queries(unittest.TestCase):
         self.assertEqual(q["models"], "ecmwf_ifs025,gfs_seamless")
         self.assertEqual((q["timezone"], q["past_days"], q["forecast_days"]), ("GMT", 1, 8))
         self.assertEqual((q["temperature_unit"], q["precipitation_unit"]), ("fahrenheit", "inch"))
+        self.assertEqual(q["hourly"], "precipitation,temperature_2m,wind_speed_10m,wind_gusts_10m,wind_direction_10m")
+        self.assertEqual(q["wind_speed_unit"], "mph")
+
+    def test_daily_call_budget_stays_well_inside_the_free_tier(self):
+        sts = [STATION] * 87
+        forecast = om.query_weight(om.forecast_query(sts, ["a"] * 8)) * 8  # 8 scheduled runs a day
+        history = om.query_weight(om.history_query(sts, ["a"] * 8, "2026-10-17", "2026-12-17"))  # once a day
+        self.assertLess(forecast + history, 6000)  # free tier: 10,000 a day
 
     def test_history_query_asks_for_each_lead(self):
         q = om.history_query([STATION], MODELS, "2026-10-17", "2026-12-17", leads=3)

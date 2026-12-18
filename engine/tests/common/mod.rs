@@ -65,6 +65,18 @@ pub fn galena_daily() -> Vec<ModelWeek> {
     ]
 }
 
+/// Daily wind for Dec 17-23 at Galena Summit: (sustained mph, gust mph, direction from). The Fri-Sat storm
+/// brings a southwest wind; it turns northwest and eases behind the front. Each model gets a small offset.
+const WIND: [(f64, f64, f64); 7] = [
+    (6.0, 12.0, 200.0),
+    (14.0, 28.0, 220.0),
+    (20.0, 38.0, 230.0),
+    (12.0, 24.0, 260.0),
+    (10.0, 22.0, 300.0),
+    (8.0, 15.0, 320.0),
+    (5.0, 10.0, 340.0),
+];
+
 /// Temperature at a local hour of a day with this max and min (peak 3 PM, low 3 AM).
 fn diurnal(hour: i64, tmax: f64, tmin: f64) -> f64 {
     let mid = (tmax + tmin) / 2.0;
@@ -133,6 +145,29 @@ pub fn galena_forecast() -> Value {
         let (pa, ta) = hourly_arrays(start, hours, vals, reach(id));
         hourly.insert(format!("precipitation_{id}"), Value::Array(pa));
         hourly.insert(format!("temperature_2m_{id}"), Value::Array(ta));
+        // Wind: same reach as the model's temperature. AIFS has no gusts, like the real API.
+        let k = id.len() as f64 % 5.0 - 2.0;
+        let (ws, wg, wd): (Vec<Value>, Vec<Value>, Vec<Value>) = (0..hours)
+            .map(|i| {
+                let stamp = start + i * HOUR;
+                let day = (stamp + MST * HOUR).div_euclid(DAY);
+                let i7 = (day - first_local).clamp(0, 6) as usize;
+                if reach(id).is_some_and(|r| stamp > r) {
+                    return (Value::Null, Value::Null, Value::Null);
+                }
+                let (w, g, d) = WIND[i7];
+                let gust = if id == "ecmwf_aifs025_single" { Value::Null } else { json!(g + k) };
+                (json!(w + k), gust, json!((d + 5.0 * k).rem_euclid(360.0)))
+            })
+            .fold((vec![], vec![], vec![]), |mut a, (x, y, z)| {
+                a.0.push(x);
+                a.1.push(y);
+                a.2.push(z);
+                a
+            });
+        hourly.insert(format!("wind_speed_10m_{id}"), Value::Array(ws));
+        hourly.insert(format!("wind_gusts_10m_{id}"), Value::Array(wg));
+        hourly.insert(format!("wind_direction_10m_{id}"), Value::Array(wd));
     }
     json!({"latitude": 43.87, "longitude": -114.71, "elevation": 2679.0, "utc_offset_seconds": 0, "timezone": "GMT", "hourly": Value::Object(hourly)})
 }

@@ -4,7 +4,7 @@
 
 Runs after build_data.py (it reads stations.json from --out). For each station in FORECAST_STATES:
 
-  1. current forecast: hourly precipitation + temperature from 8 models (Open-Meteo Forecast API)
+  1. current forecast: hourly precipitation, temperature, and 10 m wind from 8 models (Open-Meteo Forecast API)
   2. past forecasts by lead day for the last WINDOW_DAYS days (Open-Meteo Previous Runs API)
   3. observed daily precipitation and max/min temperature (NRCS AWDB, same API as build_data.py)
 
@@ -14,8 +14,9 @@ forecast.json + forecast/<id>_<state>.json.
 Never fails the deploy. If Open-Meteo or the engine fails, it republishes the last good forecast (if under a
 day old) marked stale, or writes forecast.json with status "unavailable".
 
-Verification history is the expensive request (about 21 Open-Meteo calls per station), so it is fetched at most
-once per UTC day and kept in --cache, which the Action restores between runs. The cache is a rate-limit memo,
+Budget for ~87 Idaho stations: the forecast is ~350 Open-Meteo calls a run (~2,800 a day at 8 runs). Verification
+history (precipitation and temperature only; wind isn't verified yet) is about 21 calls per station, so it is fetched
+at most once per UTC day and kept in --cache, which the Action restores between runs. The cache is a rate-limit memo,
 not state: delete it and the next run rebuilds the same thing from the rolling window.
 """
 import argparse
@@ -35,7 +36,7 @@ ROOT = pathlib.Path(__file__).parent.parent
 # Idaho first (see docs/DECISIONS.md #13). Add states here to expand.
 FORECAST_STATES = ["ID"]
 WINDOW_DAYS = 60
-FORECAST_BATCH = 20  # ~1.6 calls per station
+FORECAST_BATCH = 20  # ~4 calls per station (precip, temperature, 3 wind variables x 8 models)
 HISTORY_BATCH = 5  # ~21 calls per station
 MAX_STALE_HOURS = 24
 

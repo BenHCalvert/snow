@@ -1,5 +1,8 @@
 //! Plain-language ski-quality calls per forecast day. These describe snow quality at the sensor's elevation;
 //! they are never an avalanche rating (see docs/DECISIONS.md #8).
+//!
+//! The "Wind loading" tag is weather context only (docs/DECISIONS.md #15): new snow plus strong wind usually
+//! means drifting on lee slopes. The UI shows it beside a pointer to the avalanche center, never as a rating.
 
 use serde::{Deserialize, Serialize};
 
@@ -31,6 +34,12 @@ pub const DENSE_RATIO: f64 = 9.5;
 /// A high at or above this, followed by a refreeze, makes a crust likely.
 pub const WARM_DAY_F: f64 = 36.0;
 pub const COLD_MAX_F: f64 = 28.0;
+/// Wind loading needs at least this much new snow that day or the day before (inches) to move...
+pub const WIND_SNOW_IN: f64 = 2.0;
+/// ...and a peak hourly sustained wind of at least this (mph, 10 m)...
+pub const WIND_SUSTAINED_MPH: f64 = 15.0;
+/// ...or gusts of at least this (mph). Model 10 m wind under-reads ridgetops, so these are deliberately modest.
+pub const WIND_GUST_MPH: f64 = 30.0;
 
 /// The blended numbers a call needs for one day.
 #[derive(Debug, Clone, Copy, Default)]
@@ -43,6 +52,15 @@ pub struct DayInput {
     pub tmax: Option<f64>,
     pub tmin: Option<f64>,
     pub ratio: Option<f64>,
+    /// Peak hourly sustained wind and peak gust, mph.
+    pub wind_max: Option<f64>,
+    pub gust: Option<f64>,
+}
+
+/// New snow (today or yesterday) plus strong wind: likely drifting on lee slopes. Context, not a rating.
+pub fn wind_loading(snow: f64, prev_snow: f64, wind_max: Option<f64>, gust: Option<f64>) -> bool {
+    (snow >= WIND_SNOW_IN || prev_snow >= WIND_SNOW_IN)
+        && (wind_max.is_some_and(|w| w >= WIND_SUSTAINED_MPH) || gust.is_some_and(|g| g >= WIND_GUST_MPH))
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -96,6 +114,9 @@ pub fn calls(days: &[DayInput], prev: Option<ObsDay>, recent: Option<f64>) -> Ve
             if on {
                 tags.push(tag.to_string());
             }
+        }
+        if wind_loading(snow, prev_snow, d.wind_max, d.gust) {
+            tags.push("Wind loading".to_string());
         }
         if let (Some(px), Some(tn)) = (prev_tmax, d.tmin) {
             if px >= 34.0 {
@@ -193,6 +214,22 @@ mod tests {
     fn recent_snow_at_the_sensor_counts_for_stayed_cold() {
         assert_eq!(call_of(&[day(0.0, 22.0, 5.0)])[0], Some(Call::NoNewSnow));
         assert_eq!(calls(&[day(0.0, 22.0, 5.0)], None, Some(6.0))[0].call, Some(Call::StayedCold));
+    }
+
+    #[test]
+    fn wind_loading_needs_new_snow_and_strong_wind() {
+        let windy = |snow: f64, w: f64, g: f64| DayInput { wind_max: Some(w), gust: Some(g), ..day(snow, 28.0, 15.0) };
+        let tagged =
+            |days: &[DayInput], i: usize| calls(days, None, None)[i].tags.contains(&"Wind loading".to_string());
+        assert!(tagged(&[windy(6.0, 18.0, 28.0)], 0)); // snow and sustained wind
+        assert!(tagged(&[windy(3.0, 10.0, 32.0)], 0)); // snow and gusts
+        assert!(!tagged(&[windy(6.0, 10.0, 20.0)], 0)); // snow, light wind
+        assert!(!tagged(&[windy(0.5, 25.0, 45.0)], 0)); // wind, nothing to move
+                                                        // Yesterday's storm, today's wind.
+        assert!(tagged(&[windy(5.0, 5.0, 10.0), windy(0.0, 20.0, 35.0)], 1));
+        // It's context beside the call, not the call.
+        assert_eq!(calls(&[windy(6.0, 18.0, 28.0)], None, None)[0].call, Some(Call::Powder));
+        assert!(!tagged(&[DayInput { wind_max: None, gust: None, ..day(6.0, 28.0, 15.0) }], 0));
     }
 
     #[test]

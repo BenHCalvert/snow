@@ -40,6 +40,12 @@ fn gfs_storm_total_is_not_inflated() {
         "blend {two_day} should sit nearer ICON {icon} than ECMWF {ec}"
     );
     assert!(sat.lo.unwrap() < sat.snow.unwrap() && sat.snow.unwrap() < sat.hi.unwrap());
+    // Saturday's storm comes with a southwest wind strong enough to flag drifting (context, not a rating).
+    let wind = sat.wind.unwrap();
+    assert!((200.0..=250.0).contains(&wind.dir.unwrap()), "{wind:?}");
+    assert!(wind.gust.unwrap() >= 30.0);
+    assert!(sat.tags.contains(&"Wind loading".to_string()));
+    assert!(!d.blend.days[6].tags.contains(&"Wind loading".to_string()));
     // Highs in the upper 20s with 4"+ of snow: powder, not dense.
     assert_eq!(sat.call, Some(Call::Powder));
     assert!(sat.tmax.unwrap() <= 31.0);
@@ -57,7 +63,13 @@ fn leaderboard_finds_the_wet_and_dry_models() {
     assert!(row("icon_seamless").mae.unwrap() < row("ncep_hrrr_conus").mae.unwrap());
     // ICON's accuracy earns it more than its prior; the board is sorted by tomorrow's weight.
     let prior = snow_engine::weights::Params::priors();
-    assert!(row("icon_seamless").w1 > prior.weight("icon_seamless", 1));
+    assert!(row("icon_seamless").w1.unwrap() > prior.weight("icon_seamless", 1));
+    // GFS copies HRRR on Friday, so it isn't used that day: no weight, rather than a misleading share.
+    assert_eq!(row("gfs_seamless").w1, None);
+    assert!(row("gfs_seamless").w3.is_some());
+    let fri = &d.blend.days[1];
+    assert!(!fri.w.contains_key("gfs_seamless"));
+    assert!((fri.w.values().sum::<f64>() - 1.0).abs() < 0.003);
     assert!(d.board.windows(2).all(|w| w[0].w1 >= w[1].w1));
     // Bias correction is off by default (it raised the walk-forward error on real data).
     assert!(d.params.k.iter().all(|k| k.is_empty()));

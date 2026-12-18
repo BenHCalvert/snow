@@ -70,9 +70,10 @@ pub struct BoardRow {
     /// Lead 3 record, for "who's good further out".
     pub n3: u32,
     pub mae3: Option<f64>,
-    /// Blend weight for tomorrow and for day 3.
-    pub w1: f64,
-    pub w3: f64,
+    /// Effective blend weight for tomorrow and for day 3; `None` when the model isn't used that day (it doesn't
+    /// cover the day, e.g. GFS while it copies HRRR, or HRRR past ~2 days).
+    pub w1: Option<f64>,
+    pub w3: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -199,12 +200,12 @@ fn finish(p: Prepared, now: i64, window_days: i64, cfg: Config, regional: Option
                 tmin_bias: s1.temp_bias().map(|t| round1(t.1)),
                 n3: s3.n,
                 mae3: s3.mae().map(r3),
-                w1: params.weight(m.id, 1),
-                w3: params.weight(m.id, 3),
+                w1: b.days.get(1).and_then(|d| d.w.get(m.id).copied()),
+                w3: b.days.get(3).and_then(|d| d.w.get(m.id).copied()),
             }
         })
         .collect();
-    board.sort_by(|a, b| b.w1.total_cmp(&a.w1));
+    board.sort_by(|a, b| b.w1.unwrap_or(-1.0).total_cmp(&a.w1.unwrap_or(-1.0)));
     let (start, end) = (p.today - window_days, p.today - 1);
     let graded_days = (start..=end).filter(|d| p.obs.get(d).and_then(|o| o.precip).is_some()).count() as u32;
     let graded =
