@@ -39,15 +39,22 @@ const K_MAX: f64 = 1.33;
 const TEMP_SHRINK: f64 = 10.0;
 const DT_MAX: f64 = 3.0;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Config {
     /// Apply the capped multiplicative precipitation bias correction.
     pub bias_correct: bool,
+    /// Skill = 1 / (MAE + eps)^power. Higher powers favor the best models more.
+    pub power: f64,
+    pub eps: f64,
+    /// Graded days at which a station's record and the priors count equally.
+    pub shrink: f64,
+    /// Baseline for evaluation only: all weight on the model with the lowest error so far.
+    pub pick_best: bool,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Config { bias_correct: true }
+        Config { bias_correct: true, power: 2.0, eps: EPS, shrink: SHRINK, pick_best: false }
     }
 }
 
@@ -74,18 +81,29 @@ fn stat<'a>(skill: &'a Skill, id: &str, lead: u8) -> Option<&'a Stat> {
     skill.get(id).and_then(|m| m.get(&lead)).filter(|s| s.n > 0)
 }
 
-/// Weights for one lead day, over every model in the table.
+/// Weights for one lead day, over every model in the table, with the default tuning.
 pub fn lead_weights(skill: &Skill, lead: usize) -> BTreeMap<String, f64> {
+    lead_weights_with(skill, lead, &Config::default())
+}
+
+pub fn lead_weights_with(skill: &Skill, lead: usize, cfg: &Config) -> BTreeMap<String, f64> {
     let g = graded_lead(lead);
     let p: BTreeMap<&str, f64> = MODELS.iter().map(|m| (m.id, prior(m.id, lead as i64))).collect();
     let graded: Vec<(&str, &Stat)> = MODELS.iter().filter_map(|m| stat(skill, m.id, g).map(|s| (m.id, s))).collect();
-    let skill_of = |s: &Stat| 1.0 / (s.mae().unwrap() + EPS).powi(2);
+    if cfg.pick_best {
+        let best =
+            graded.iter().filter(|(_, s)| s.n >= 5).min_by(|a, b| a.1.mae().unwrap().total_cmp(&b.1.mae().unwrap()));
+        if let Some((id, _)) = best {
+            return p.keys().map(|k| (k.to_string(), if k == id { 1.0 } else { 0.0 })).collect();
+        }
+    }
+    let skill_of = |s: &Stat| 1.0 / (s.mae().unwrap() + cfg.eps).powf(cfg.power);
     let skill_sum: f64 = graded.iter().map(|(_, s)| skill_of(s)).sum();
     let prior_mass: f64 = graded.iter().map(|(id, _)| p[id]).sum();
     let mut w: BTreeMap<String, f64> = p.iter().map(|(id, &v)| (id.to_string(), v)).collect();
     for (id, s) in &graded {
         let share = skill_of(s) / skill_sum * prior_mass;
-        let a = s.n as f64 / (s.n as f64 + SHRINK);
+        let a = s.n as f64 / (s.n as f64 + cfg.shrink);
         w.insert(id.to_string(), (1.0 - a) * p[id] + a * share);
     }
     let total: f64 = w.values().sum();
@@ -116,7 +134,7 @@ pub fn temp_offset(skill: &Skill, id: &str) -> f64 {
 
 impl Params {
     pub fn from_skill(skill: &Skill, cfg: Config) -> Params {
-        let w = (0..LEADS).map(|l| lead_weights(skill, l)).collect();
+        let w = (0..LEADS).map(|l| lead_weights_with(skill, l, &cfg)).collect();
         let k = (0..LEADS)
             .map(|l| {
                 MODELS
@@ -230,7 +248,7 @@ mod tests {
     #[test]
     fn bias_correction_can_be_turned_off() {
         let s = skill(&[("gfs_seamless", 1, stat(30, 0.2, 1.38))]);
-        let p = Params::from_skill(&s, Config { bias_correct: false });
+        let p = Params::from_skill(&s, Config { bias_correct: false, ..Default::default() });
         assert_eq!(p.adjust("gfs_seamless", 1).k, 1.0);
         assert!(Params::from_skill(&s, Config::default()).adjust("gfs_seamless", 1).k < 1.0);
     }

@@ -49,6 +49,9 @@ fn run(args: &[String]) -> Result<(), String> {
                     .map(|b| format!("MAE {:.3}\" vs {:?} {:?} over {} station-days", b.mae, b.best, b.best_mae, b.n))
                     .unwrap_or_else(|| "not enough history".into())
             );
+            for v in &index.skill.tuning {
+                eprintln!("  tuning {:<28} next-day MAE {:.3}\" over {} station-days", v.name, v.mae, v.n);
+            }
             for (t, e) in &index.failed {
                 eprintln!("  failed {t}: {e}");
             }

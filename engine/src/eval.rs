@@ -11,7 +11,7 @@ use serde::Serialize;
 use crate::model::MODELS;
 use crate::obs::ObsDay;
 use crate::verify::{score, History, WET};
-use crate::weights::{bias_factor, lead_weights, Config};
+use crate::weights::{bias_factor, lead_weights_with, Config};
 
 /// One graded station-day at lead 1.
 #[derive(Debug, Clone, PartialEq)]
@@ -36,11 +36,11 @@ pub fn walk_forward(obs: &BTreeMap<i64, ObsDay>, hist: &History, start: i64, end
             continue;
         }
         let skill = score(obs, &only_lead1, |x| x >= start && x < d);
-        let w = lead_weights(&skill, 1);
+        let w = lead_weights_with(&skill, 1, &cfg);
         let (mut s, mut tw) = (0.0, 0.0);
         for (id, p) in &fcs {
             let wi = w.get(id).copied().unwrap_or(0.0);
-            let k = if cfg.bias_correct { bias_factor(&skill, id, 1) } else { 1.0 };
+            let k = if cfg.bias_correct && !cfg.pick_best { bias_factor(&skill, id, 1) } else { 1.0 };
             s += wi * k * p;
             tw += wi;
         }
@@ -71,6 +71,46 @@ pub struct BlendScore {
     pub best_mae: Option<f64>,
     /// (best_mae - blend mae) / best_mae. Positive means the blend wins.
     pub gain: Option<f64>,
+}
+
+/// Tuning variants scored side by side (walk-forward, same station-days), so changes to the weighting are chosen
+/// by evidence. "pick-best" is the honest single-model baseline: the lowest-error model *so far*, not in hindsight.
+pub fn variants() -> Vec<(&'static str, Config)> {
+    let d = Config::default();
+    vec![
+        ("default", d),
+        ("no-bias-correction", Config { bias_correct: false, ..d }),
+        ("priors-only", Config { shrink: 1e12, ..d }),
+        ("power-4", Config { power: 4.0, ..d }),
+        ("power-8", Config { power: 8.0, ..d }),
+        ("power-4-shrink-4", Config { power: 4.0, shrink: 4.0, ..d }),
+        ("power-8-shrink-4", Config { power: 8.0, shrink: 4.0, ..d }),
+        ("power-8-eps-0.01-shrink-4", Config { power: 8.0, shrink: 4.0, eps: 0.01, ..d }),
+        ("pick-best-so-far", Config { pick_best: true, ..d }),
+    ]
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct VariantScore {
+    pub name: &'static str,
+    pub n: u32,
+    pub mae: f64,
+}
+
+/// Score one variant's points on the station-days where the gauge or the default blend was wet, so every
+/// variant is graded on the same days.
+pub fn score_variant(name: &'static str, points: &[Point], reference: &[Point]) -> Option<VariantScore> {
+    let errs: Vec<f64> = points
+        .iter()
+        .zip(reference)
+        .filter(|(_, r)| r.obs > WET || r.blend > WET)
+        .map(|(p, _)| (p.blend - p.obs).abs())
+        .collect();
+    (!errs.is_empty()).then(|| VariantScore {
+        name,
+        n: errs.len() as u32,
+        mae: r3(errs.iter().sum::<f64>() / errs.len() as f64),
+    })
 }
 
 fn r3(x: f64) -> f64 {
@@ -129,7 +169,7 @@ mod tests {
                 ("ecmwf_ifs025".to_string(), (0..40).map(|d| (d, day(0.5))).collect()),
             ]),
         )]);
-        let pts = walk_forward(&obs, &hist, 0, 39, Config { bias_correct: false });
+        let pts = walk_forward(&obs, &hist, 0, 39, Config { bias_correct: false, ..Default::default() });
         assert_eq!(pts.len(), 40);
         let first_err = (pts[0].blend - 0.5).abs();
         let last_err = (pts[39].blend - 0.5).abs();

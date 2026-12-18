@@ -175,7 +175,54 @@
       "best": "icon_seamless",
       "best_mae": 0.024,
       "gain": 0.059
-    }
+    },
+    "tuning": [
+      {
+        "name": "default",
+        "n": 21,
+        "mae": 0.023
+      },
+      {
+        "name": "no-bias-correction",
+        "n": 21,
+        "mae": 0.022
+      },
+      {
+        "name": "priors-only",
+        "n": 21,
+        "mae": 0.025
+      },
+      {
+        "name": "power-4",
+        "n": 21,
+        "mae": 0.021
+      },
+      {
+        "name": "power-8",
+        "n": 21,
+        "mae": 0.021
+      },
+      {
+        "name": "power-4-shrink-4",
+        "n": 21,
+        "mae": 0.019
+      },
+      {
+        "name": "power-8-shrink-4",
+        "n": 21,
+        "mae": 0.019
+      },
+      {
+        "name": "power-8-eps-0.01-shrink-4",
+        "n": 21,
+        "mae": 0.023
+      },
+      {
+        "name": "pick-best-so-far",
+        "n": 21,
+        "mae": 0.03
+      }
+    ]
   },
   "sites": {
     "490:ID:SNTL": {

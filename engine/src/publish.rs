@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::blend::{blend, round1, Blend, Context};
-use crate::eval::{score_points, walk_forward, BlendScore, Point};
+use crate::eval::{score_points, score_variant, variants, walk_forward, BlendScore, Point, VariantScore};
 use crate::hourly::{forecast_from_open_meteo, history_from_open_meteo, Hourly};
 use crate::model::{Model, MODELS};
 use crate::obs::{observed, ObsInput};
@@ -128,6 +128,8 @@ pub struct SkillSummary {
     pub stations: u32,
     pub models: Vec<PooledRow>,
     pub blend: Option<BlendScore>,
+    /// Walk-forward next-day MAE of weighting variants on the same station-days (how the defaults were chosen).
+    pub tuning: Vec<VariantScore>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -155,6 +157,8 @@ struct StationResult {
     points: Vec<Point>,
     /// A non-fatal problem, e.g. unusable verification history (the station falls back to prior weights).
     warning: Option<String>,
+    /// Each tuning variant's walk-forward points, aligned with `points`' days.
+    variant_points: Vec<Vec<Point>>,
 }
 
 fn build_station(s: &StationInput, now: i64, window_days: i64, cfg: Config) -> Result<StationResult, String> {
@@ -173,6 +177,7 @@ fn build_station(s: &StationInput, now: i64, window_days: i64, cfg: Config) -> R
     let skill = score(&obs, &hist, |d| d >= start && d <= end);
     let params = Params::from_skill(&skill, cfg);
     let points = walk_forward(&obs, &hist, start, end, cfg);
+    let variant_points = variants().into_iter().map(|(_, v)| walk_forward(&obs, &hist, start, end, v)).collect();
     let ctx = Context { offset: off, prev: obs.get(&(today - 1)).copied(), recent: s.recent };
     let b = blend(&hourly, &params, &ctx, now, &[]);
 
@@ -217,13 +222,16 @@ fn build_station(s: &StationInput, now: i64, window_days: i64, cfg: Config) -> R
         skill,
         points,
         warning,
+        variant_points,
     })
 }
 
 /// Build the index and every station's detail. Stations that fail are listed in `failed`, never fatal.
 pub fn build(input: &BuildInput) -> Result<(Index, Vec<Detail>), String> {
     let now = parse_utc(&input.built).ok_or("bad built time")?;
-    let cfg = Config { bias_correct: input.bias_correct };
+    let cfg = Config { bias_correct: input.bias_correct, ..Default::default() };
+    let n_variants = variants().len();
+    let mut variant_points: Vec<Vec<Point>> = vec![Vec::new(); n_variants];
     let mut details = Vec::new();
     let mut failed = BTreeMap::new();
     let mut warnings = BTreeMap::new();
@@ -242,6 +250,9 @@ pub fn build(input: &BuildInput) -> Result<(Index, Vec<Detail>), String> {
                     pooled.entry(top.id.clone()).or_default().2 += 1;
                 }
                 points.extend(r.points);
+                for (all, v) in variant_points.iter_mut().zip(r.variant_points) {
+                    all.extend(v);
+                }
                 if let Some(w) = r.warning {
                     warnings.insert(s.t.clone(), w);
                 }
@@ -292,7 +303,16 @@ pub fn build(input: &BuildInput) -> Result<(Index, Vec<Detail>), String> {
         attribution: ATTRIBUTION,
         models: MODELS,
         window,
-        skill: SkillSummary { stations: details.len() as u32, models, blend: score_points(&points) },
+        skill: SkillSummary {
+            stations: details.len() as u32,
+            models,
+            blend: score_points(&points),
+            tuning: variants()
+                .iter()
+                .zip(&variant_points)
+                .filter_map(|((name, _), pts)| score_variant(name, pts, &variant_points[0]))
+                .collect(),
+        },
         sites,
         failed,
         warnings,

@@ -75,6 +75,10 @@ fn index_summarizes_skill_and_reports_failures() {
     assert_eq!(g.h0, parse_utc("2026-12-18T07:00").unwrap());
     // Bogus has no history: priors only, still a forecast.
     assert!(index.warnings.is_empty());
+    // Every tuning variant is scored on the same station-days as the default.
+    assert_eq!(index.skill.tuning.len(), snow_engine::eval::variants().len());
+    assert!(index.skill.tuning.iter().all(|v| v.n == index.skill.tuning[0].n));
+    assert_eq!(index.skill.tuning[0].mae, b.mae);
     let bogus = details.iter().find(|d| d.t == "978:ID:SNTL").unwrap();
     assert!(bogus.graded.is_none());
     assert_eq!(bogus.params, snow_engine::weights::Params::priors());
