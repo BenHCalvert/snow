@@ -19,7 +19,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -33,7 +33,33 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
 
-      - name: Unit tests
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: engine
+
+      # wasm-bindgen-cli must match the wasm-bindgen crate version in Cargo.lock exactly.
+      - name: Read wasm-bindgen version
+        id: wbg
+        run: echo "version=$(grep -A1 '^name = "wasm-bindgen"$' engine/Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')" >> "$GITHUB_OUTPUT"
+
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ steps.wbg.outputs.version }}
+
+      - name: Engine tests
+        working-directory: engine
+        run: cargo test --locked
+
+      - name: Build engine (native CLI and WASM)
+        run: |
+          cargo build --release --locked --manifest-path engine/Cargo.toml
+          sh engine/build-wasm.sh
+
+      - name: Pipeline tests
         run: python -m unittest discover -s pipeline/tests -v
 
       - name: Front-end tests
@@ -44,6 +70,17 @@ jobs:
 
       - name: Fetch SNOTEL data
         run: python pipeline/build_data.py
+
+      # Verification history costs ~21 Open-Meteo calls per station, so it's fetched once per UTC day and kept
+      # here between runs. Deleting this cache only means the next run fetches it again.
+      - uses: actions/cache@v4
+        with:
+          path: .cache/forecast
+          key: forecast-${{ github.run_id }}
+          restore-keys: forecast-
+
+      - name: Build forecast (never fails the deploy)
+        run: python pipeline/build_forecast.py
 
       - name: Build site
         working-directory: web
