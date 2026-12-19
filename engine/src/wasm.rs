@@ -4,7 +4,7 @@ use serde_json::Value;
 use wasm_bindgen::prelude::*;
 
 use crate::blend::{blend as blend_impl, Context};
-use crate::hourly::{forecast_from_open_meteo, Hourly};
+use crate::hourly::{check_same_place, forecast_from_open_meteo, Hourly};
 use crate::weights::Params;
 
 fn err(e: impl std::fmt::Display) -> JsValue {
@@ -21,12 +21,17 @@ pub fn version() -> String {
 ///
 /// A malformed response (time axis out of order or decades long, bad offset) is an error string, never a trap:
 /// traps leak the module's stack, and the page keeps one instance for the whole session.
+///
+/// `lat` and `lon` (optional, the station's degrees) turn on ruling L5: an answer for a place more than 0.5° away
+/// is the error "Open-Meteo answered for another location". Callers that pass only `raw` and `offset_s` get no
+/// check, as before.
 #[wasm_bindgen(js_name = fromOpenMeteo)]
-pub fn from_open_meteo(raw: &str, offset_s: f64) -> Result<String, JsValue> {
+pub fn from_open_meteo(raw: &str, offset_s: f64, lat: Option<f64>, lon: Option<f64>) -> Result<String, JsValue> {
     if !offset_s.is_finite() || offset_s.abs() > 18.0 * 3600.0 {
         return Err(err("bad UTC offset"));
     }
     let v: Value = serde_json::from_str(raw).map_err(err)?;
+    check_same_place(&v, lat, lon).map_err(err)?;
     let h = forecast_from_open_meteo(&v, offset_s as i64).map_err(err)?;
     serde_json::to_string(&h).map_err(err)
 }

@@ -239,6 +239,27 @@ pub fn forecast_from_open_meteo(v: &Value, offset_s: i64) -> Result<Hourly, Stri
     Ok(h)
 }
 
+/// How far (degrees) the coordinates Open-Meteo echoes may be from the station's: it snaps to its model grid (L5).
+pub const SAME_PLACE_DEG: f64 = 0.5;
+
+/// Ruling L5: an Open-Meteo answer for another place is a failed response. Open-Meteo echoes the `latitude` and
+/// `longitude` it answered for; more than [`SAME_PLACE_DEG`] from the station's is an error. Like the pipeline's
+/// `openmeteo.same_place`, a response without numeric coordinates can't be checked and passes. With no station
+/// coordinates (`None`, `None`) nothing is checked; bad or half-given coordinates are an error.
+pub fn check_same_place(v: &Value, lat: Option<f64>, lon: Option<f64>) -> Result<(), String> {
+    let (lat, lon) = match (lat, lon) {
+        (None, None) => return Ok(()),
+        (Some(a), Some(o)) if a.is_finite() && o.is_finite() => (a, o),
+        _ => return Err("bad station coordinates".into()),
+    };
+    match (v.get("latitude").and_then(Value::as_f64), v.get("longitude").and_then(Value::as_f64)) {
+        (Some(a), Some(o)) if (a - lat).abs() > SAME_PLACE_DEG || (o - lon).abs() > SAME_PLACE_DEG => {
+            Err("Open-Meteo answered for another location".into())
+        }
+        _ => Ok(()),
+    }
+}
+
 /// Past forecasts by lead day from the Previous Runs API: `precipitation_previous_dayN` with
 /// `temperature_2m_previous_dayN` where it was requested. `max_hours` bounds the time axis (see [`MAX_HOURS`]).
 pub fn history_from_open_meteo(
@@ -265,6 +286,33 @@ pub fn history_from_open_meteo(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Ruling L5 on the browser's Refresh path (H2-7, SA2-5): Galena Summit is 43.87, -114.71.
+    #[test]
+    fn an_answer_for_another_place_is_a_failed_response() {
+        let at = |lat: f64, lon: f64| json!({"latitude": lat, "longitude": lon, "hourly": {}});
+        let galena = (Some(43.87), Some(-114.71));
+        // Open-Meteo snaps to its grid, so up to 0.5 degrees either way is the same place.
+        assert_eq!(check_same_place(&at(43.875, -114.7), galena.0, galena.1), Ok(()));
+        assert_eq!(check_same_place(&at(44.3, -115.2), galena.0, galena.1), Ok(()));
+        let miami = check_same_place(&at(25.77, -80.19), galena.0, galena.1);
+        assert_eq!(miami, Err("Open-Meteo answered for another location".to_string()));
+        assert!(check_same_place(&at(43.87, -115.3), galena.0, galena.1).is_err(), "longitude alone off");
+        assert!(check_same_place(&at(13.87, -114.71), galena.0, galena.1).is_err(), "latitude alone off");
+    }
+
+    #[test]
+    fn the_place_check_is_optional_and_like_the_pipeline_s() {
+        let r = json!({"latitude": 25.77, "longitude": -80.19, "hourly": {}});
+        // No station coordinates: no check (older callers).
+        assert_eq!(check_same_place(&r, None, None), Ok(()));
+        // A response without coordinates can't be checked and passes, as openmeteo.same_place does.
+        assert_eq!(check_same_place(&json!({"hourly": {}}), Some(43.87), Some(-114.71)), Ok(()));
+        assert_eq!(check_same_place(&json!({"latitude": "x"}), Some(43.87), Some(-114.71)), Ok(()));
+        // Bad station coordinates are the caller's error, never a silent pass.
+        assert!(check_same_place(&r, Some(f64::NAN), Some(-114.71)).is_err());
+        assert!(check_same_place(&r, Some(43.87), None).is_err());
+    }
 
     fn response() -> Value {
         json!({
