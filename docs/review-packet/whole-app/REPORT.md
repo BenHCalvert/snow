@@ -22,7 +22,7 @@
 | XC1 / XC2 | [crosscheck-loop1.md](crosscheck-loop1.md) / [crosscheck-loop2.md](crosscheck-loop2.md) | Orchestrator cross-checks |
 | FX1e/w/p/d | [fixes/loop1-engine.md](fixes/loop1-engine.md), [-web](fixes/loop1-web.md), [-pipeline](fixes/loop1-pipeline.md), [-docs](fixes/loop1-docs.md) | Loop-1 fixers |
 | FX2e/w/p/d/c | [fixes/loop2-engine.md](fixes/loop2-engine.md), [-web](fixes/loop2-web.md), [-pipeline](fixes/loop2-pipeline.md), [-docs](fixes/loop2-docs.md), [-contracts](fixes/loop2-contracts.md) | Loop-2 fixers |
-| ORC | [adversarial/orchestrator/pipeline/tests/test_or2_history_freeze.py](adversarial/orchestrator/pipeline/tests/test_or2_history_freeze.py) | Orchestrator, final verification |
+| ORC | [pipeline/tests/test_or2_history_freeze.py](../../../pipeline/tests/test_or2_history_freeze.py) (moved from `adversarial/orchestrator/`) | Orchestrator, final verification |
 | SPEC | [specs.md](specs.md) (items and rulings), [inventory.md](inventory.md), [STATUS.md](STATUS.md) | Inventory and specs agent; orchestrator |
 
 ---
@@ -303,7 +303,8 @@ for fixed findings it is the reviewer's location at the reviewed SHA.
   `None` for an earlier day's ledger older than 5 h; the cold branch at `:250-254` sets `history_tries` to
   `HISTORY_TRIES_PER_DAY`, so the guard at `:305` never fetches; `previous_history_cache` at `:113-116` returns the
   newest earlier history with no age limit, used at `:324`; history is saved only after a fetch (`:316-317`).
-- **Reproduction:** `adversarial/orchestrator/pipeline/tests/test_or2_history_freeze.py` fails at 30beae6 and at HEAD
+- **Reproduction:** `adversarial/orchestrator/pipeline/tests/test_or2_history_freeze.py` (since moved to
+  `pipeline/tests/test_or2_history_freeze.py`) fails at 30beae6 and at HEAD
   (`AssertionError: unexpectedly None : the day's first run treats a normal cron gap as unknown spend`; re-run for
   this report).
 - **Docs contradicted:** `docs/DECISIONS.md:93-94` assumes the trusted ledger is "the previous run's, at the day's
@@ -327,6 +328,10 @@ for fixed findings it is the reviewer's location at the reviewed SHA.
   run; bounded, but can still pass 10,000 on a save-failure day with many runs. (c) key the Actions cache by UTC date
   so the ledger survives normal gaps: needs workflow testing on GitHub. **Recommendation: (a) now**, because skipped
   crons are the norm and all-day cache-save failures are rare. **Do not merge the branch without choosing one.**
+- **Resolved after this report:** the user chose (a). `LEDGER_TRUSTED_HOURS` is 30 (covers the 26.2 h longest gap).
+  `pipeline/tests/test_or2_history_freeze.py` now passes and replays the median and longest gaps through `build()`;
+  `test_budget_cache_failures.py` pins the all-day save-failure day as a known limit (17,579 calls) and the dropped
+  midnight run as one history fetch. DECISIONS #10 "Known limits" and #12, and the `deploy.yml` cache comment, say so.
 
 #### High, fixed
 
@@ -717,7 +722,7 @@ Read these yourself before rollout, in this order. Lines checked at HEAD.
 Each line: the decision, then a recommendation (the report writer's, from the sources).
 
 **Blocking merge**
-1. **OR-2** (choose a), b) or c), §2). Recommend (a) `LEDGER_TRUSTED_HOURS` ~30 h now; consider (c) later after a
+1. **OR-2** (choose a), b) or c), §2). **Decided: (a), fixed on this branch (see §2 OR-2).** Recommend (a) `LEDGER_TRUSTED_HOURS` ~30 h now; consider (c) later after a
    tested dispatch run. Do not merge without a choice.
 
 **UNDECIDED rulings**

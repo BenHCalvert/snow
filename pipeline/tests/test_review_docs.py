@@ -148,6 +148,11 @@ class OpenMeteoBudget(unittest.TestCase):
                          self.per_run_forecast(), "forecast calls per remaining scheduled run")
         runs = doc_int(r"more than about (\d+) runs that day", d10, "runs with no cache")
         self.assertLess(abs(runs - 10_000 / self.per_run_forecast()), 1.5, "runs with no cache before 10,000")
+        # OR-2 decision (a): the trust window covers the cron gaps GitHub delivers, at the cost of the save-failure day.
+        self.assertGreaterEqual(bf.LEDGER_TRUSTED_HOURS, 27, "the longest gap between scheduled runs seen was 26.2 h")
+        self.assertClose(doc_int(r"fetches the full history, about ([\d,]+) calls that day", d10, "save-failure day"),
+                         (self.per_run_forecast() + self.per_day_history()) * RUNS_PER_DAY,
+                         "calls on a day the cache save fails")
         self.assertIn("a run that can't tell what the day has already spent", flat(README))
         self.assertIn("skips the costly history fetch and sends only the forecast", flat(README))
 

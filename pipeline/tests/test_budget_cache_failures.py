@@ -1,6 +1,8 @@
 """The Open-Meteo daily budget when the Actions cache misbehaves (spec P12, ruling Q2 and the loop-2 budget ruling:
 under 10,000 calls a day INCLUDING cache misses, push and manual runs; a restored ledger from an earlier UTC day is
-unknown spend, not 0, and a run with an unknown ledger must not refetch the full history).
+unknown spend, not 0, unless it was saved within LEDGER_TRUSTED_HOURS, and a run with an unknown ledger must not refetch
+the full history). OR-2 decision (a) trusts an earlier day's ledger for 30 hours so history is refetched on the real
+cron cadence; the one day that now passes 10,000, the cache save failing all day, is pinned below as a known limit.
 
 Cases from the loop-2 reviews: upstream good citizen (UGC2-1, UGC2-2, UGC2-3), on-call SRE (SRE2-3) and spec auditor
 (SA2-2). Every run goes through build_forecast.build() with the counting fake and virtual clock from test_budget.py;
@@ -34,10 +36,12 @@ class CacheFailureDays(unittest.TestCase):
         report(title, [("calls/day", f"{fake.weight():.0f}"), ("limit", LIMIT_DAY)])
         self.assertLess(fake.weight(), LIMIT_DAY)
 
-    def test_cache_save_failing_all_day_restores_yesterdays_ledger(self):  # UGC2-1, SA2-2
+    def test_cache_save_failing_all_day_restores_yesterdays_ledger(self):  # UGC2-1, SA2-2, OR-2
         """actions/cache/save fails (only a warning) while restore works: every run gets back the cache saved at
-        yesterday's last run. Only the day's first run may trust that ledger (it is 3 hours old); later runs can't
-        know what today spent, so they fetch no history."""
+        yesterday's last run. That ledger is under LEDGER_TRUSTED_HOURS old all day, so every run takes it for a new
+        day and fetches the full history. This is the known limit accepted for OR-2 (decision (a)): the day passes
+        10,000, by a bounded amount (8 forecasts and 8 histories, about 17,600; DECISIONS #10 "Known limits"). A
+        shorter trust window kept this day cheap but froze verification on the cadence GitHub delivers."""
         fake = OpenMeteoFake()
         d = Day(self, fake)
         yesterday = d.root / "yesterday"
@@ -47,8 +51,11 @@ class CacheFailureDays(unittest.TestCase):
             shutil.rmtree(d.cache)
             shutil.copytree(yesterday, d.cache)
             statuses.append(d.run(t)[0])
-        self.assert_under_limit(fake, "cache save failing all day (restore returns yesterday's cache)")
-        self.assertEqual(fake.count(HISTORY), 18, "the full history is fetched once, by the day's first run")
+        report("cache save failing all day (restore returns yesterday's cache)",
+               [("calls/day", f"{fake.weight():.0f}"), ("limit", LIMIT_DAY)])
+        self.assertEqual(fake.count(HISTORY), 18 * len(CRON_RUNS), "every run fetches the full history once")
+        self.assertGreater(fake.weight(), LIMIT_DAY)
+        self.assertLess(fake.weight(), 18_000, "the accepted cost: one forecast and one history per scheduled run")
         self.assertEqual(set(statuses), {"ok"})
 
     def test_cache_lost_three_times_in_a_day(self):  # UGC2-2
@@ -113,14 +120,14 @@ class CacheFailureDays(unittest.TestCase):
             statuses.append(d.run(t)[0])
         self.assertEqual(statuses, ["ok"] * len(CRON_RUNS))
 
-    def test_a_dropped_midnight_run_costs_no_extra_history(self):
-        """GitHub sometimes drops a scheduled run. Yesterday's ledger is then too old to trust at 03:17: that run and
-        the rest of the day grade with yesterday's history, and the day stays cheap."""
+    def test_a_dropped_midnight_run_still_fetches_the_days_history(self):  # OR-2
+        """GitHub often drops or delays scheduled runs (a median 10.3 h apart in practice). Yesterday's ledger, 6 hours
+        old at 03:17, still starts a new day: that run fetches the day's history once and the day stays cheap."""
         fake = OpenMeteoFake()
         d = Day(self, fake)
         statuses = [d.run(t)[0] for t in CRON_RUNS[1:]]
         self.assertEqual(set(statuses), {"ok"})
-        self.assertEqual(fake.count(HISTORY), 0)
+        self.assertEqual(fake.count(HISTORY), 18, "the full history is fetched once, by the day's first run")
         self.assertLess(fake.weight(), LIMIT_DAY)
 
 
