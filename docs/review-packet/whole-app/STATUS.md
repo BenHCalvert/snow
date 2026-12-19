@@ -30,7 +30,9 @@
 | 7 Report (loop 1) | loop-1 packet pushed (fe355d2); merged report written at the end |
 | 8 Fix (loop 1) | engine, web, pipeline merged into session branch at 932e53f (all suites green: engine 128, pipeline 96, web 143 + 3 skipped); docs merged; orchestrator fixed panel rain help text. Loop-2 pinned SHA 0e1bc12 (engine 128, pipeline 110, web 143 + 3 skipped) |
 | 9 Re-review (loop 2, pinned 0e1bc12) | done except future maintainer; all loop-2 repros re-run and reproduce (see crosscheck-loop2.md) |
-| 10 Fix (loop 2) + final report | fixers running |
+| 10 Fix (loop 2) | done: engine, web, pipeline, docs, contracts merged; orchestrator help-text commit. Final code SHA 30beae6 (engine 149, pipeline 190, web 200 + 1 CI-only skip). Loop-2 repros re-verified (crosscheck-loop2.md) |
+| 11 Live performance (Phase 5) | running alone on 30beae6 |
+| 12 Merged report | pending |
 
 ## Agents
 
@@ -68,4 +70,7 @@
 | Static perf (loop 2) | a2da608caf60c3003 | .claude/worktrees/agent-a2da608caf60c3003 | 0e1bc12 | done: P2, P3, P8 now pass; first map on 4G est. 4.4-5.4 s; budget gap under cache failure |
 | Fixer pipeline (loop 2) | afb26409d9e48e002 | .claude/worktrees/agent-afb26409d9e48e002, branch fix/loop2-pipeline | from 0e1bc12 | done: 8 commits, pipeline 159, merged at c0be6d2 |
 | Fixer engine (loop 2) | a490e9a863d12cb8f | .claude/worktrees/agent-a490e9a863d12cb8f, branch fix/loop2-engine | from 0e1bc12 | done: 6 commits, engine 139 pass, merged |
+| Fixer docs (loop 2) | a5af87834fa25f930 | .claude/worktrees/agent-a5af87834fa25f930, branch fix/loop2-docs | from ddec48a | done: 2 commits, 6 new doc gates, merged |
 | Fixer web (loop 2) | a40c184ad8ad4858f | .claude/worktrees/agent-a40c184ad8ad4858f, branch fix/loop2-web | from 0e1bc12 | done: 4 commits, web 193, merged |
+| Fixer contracts (loop 2) | a719c1dd005cbe0b5 | .claude/worktrees/agent-a719c1dd005cbe0b5, branch fix/loop2-contracts | from ddec48a | done: 6 commits, mutation survivors 21 -> 1, merged |
+| Live perf (Phase 5) | a2b61cec1720aebd5 | own worktree | 30beae6 | running |
