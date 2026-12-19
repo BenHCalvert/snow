@@ -59,3 +59,10 @@
 | Fixer pipeline (loop 1) | a658ec6ed93ad76fe | .claude/worktrees/agent-a658ec6ed93ad76fe, branch fix/loop1-pipeline | from 46ea647 | done: 5 commits, pipeline 96 pass |
 | Fixer web (loop 1) | a9663cf779e2981c5 | .claude/worktrees/agent-a9663cf779e2981c5, branch fix/loop1-web | from 46ea647 | done: 7 commits, web 138 pass |
 | Fixer docs (loop 1) | aaf0f7c85349e5cde | .claude/worktrees/agent-aaf0f7c85349e5cde, branch fix/loop1-docs | from 932e53f | done: 3 commits, 14 doc gates |
+| Hostile data source (loop 2) | afbd19ab57ec236b3 | .claude/worktrees/agent-afbd19ab57ec236b3 | 0e1bc12 | done: 7 confirmed (2 medium, 2 medium-low, 3 low), 4 suspicions |
+| Confused client (loop 2) | a6967530575452dfb | .claude/worktrees/agent-a6967530575452dfb | 0e1bc12 | done: 1 medium, 3 low-medium, 5 low |
+| On-call SRE (loop 2) | ada194fcda6ce77af | .claude/worktrees/agent-ada194fcda6ce77af | 0e1bc12 | done: 2 medium, 1 low-medium, 2 low |
+| Upstream good citizen (loop 2) | ad92b29e608ee0f40 | .claude/worktrees/agent-ad92b29e608ee0f40 | 0e1bc12 | done: 2 medium, 3 low |
+| Spec auditor (loop 2) | a34c417fa09c38aab | .claude/worktrees/agent-a34c417fa09c38aab | 0e1bc12 | done: 10 contradictions (1 medium) |
+| Future maintainer (loop 2) | a58b5f1f5d22c9b19 | own worktree | 0e1bc12 | running |
+| Static perf (loop 2) | a2da608caf60c3003 | .claude/worktrees/agent-a2da608caf60c3003 | 0e1bc12 | done: P2, P3, P8 now pass; first map on 4G est. 4.4-5.4 s; budget gap under cache failure |
