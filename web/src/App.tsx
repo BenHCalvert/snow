@@ -14,6 +14,10 @@ const isMetric = (m: string | null): m is MetricKey => m != null && Object.proto
 const localDate = (d = new Date()) =>
   `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
+/** A Refresh within this long of the last good live fetch skips those stations: NRCS readings are hourly (U5). */
+const REFRESH_COOLDOWN_MS = 60_000;
+/** Stations whose fetch failed are retried on a range change only after this long; Retry asks again at once (U8). */
+const FAILED_BACKOFF_MS = 60_000;
 /** Shown in place of the forecast when forecast.json can't be loaded, so the page says so instead of loading forever. */
 const NO_FORECAST: ForecastIndex = { status: "unavailable", reason: "forecast.json didn't load", built: "", attribution: "" };
 
@@ -51,6 +55,7 @@ export default function App() {
   const [now, setNow] = useState(Date.now());
   const [refreshTick, setRefreshTick] = useState(0); // bumps on Refresh so the open site re-fetches its forecast
   const requested = useRef(new Set<string>()); // triplets fetched or in flight, so range changes only fetch new ones
+  const failedAt = useRef(new Map<string, number>()); // when each triplet's last fetch failed
 
   useEffect(() => {
     const get = (f: string) => getJson(`./data/${f}`);
@@ -87,7 +92,12 @@ export default function App() {
     setPending((n) => n + 1);
     try {
       const { data, failed: bad } = await fetchLive(triplets);
-      bad.forEach((t) => requested.current.delete(t)); // let a later range change or Retry try again
+      const at = Date.now();
+      triplets.forEach((t) => failedAt.current.delete(t));
+      bad.forEach((t) => {
+        requested.current.delete(t); // let a later range change or Retry try again
+        failedAt.current.set(t, at);
+      });
       setLive((prev) => ({ ...prev, ...data }));
       setFailed((prev) => {
         const next = new Set(prev);
@@ -107,9 +117,13 @@ export default function App() {
   }, []);
 
   // Pull live hourly readings for stations that come into range (on open, and when the hub or drive time changes).
-  // Debounced so dragging the slider sends one request, not one per step.
+  // Debounced so dragging the slider sends one request, not one per step. Stations that just failed wait for
+  // FAILED_BACKOFF_MS or a Retry, so nudging the slider during an NRCS outage doesn't resend them every time.
   useEffect(() => {
-    const id = setTimeout(() => loadLive(inRange.filter((t) => !requested.current.has(t))), 400);
+    const id = setTimeout(() => {
+      const now = Date.now();
+      loadLive(inRange.filter((t) => !requested.current.has(t) && !(now - (failedAt.current.get(t) ?? -Infinity) < FAILED_BACKOFF_MS)));
+    }, 400);
     return () => clearTimeout(id);
   }, [inRange, loadLive]);
 
@@ -175,7 +189,10 @@ export default function App() {
               aria-disabled={busy}
               onClick={() => {
                 if (busy) return;
-                loadLive(inRange);
+                // Readings fetched in the last minute are still current (NRCS updates hourly), so only those older
+                // or failed are asked for again.
+                const now = Date.now();
+                loadLive(inRange.filter((t) => failed.has(t) || !(now - (live[t]?.fetched ?? -Infinity) < REFRESH_COOLDOWN_MS)));
                 setRefreshTick((n) => n + 1);
               }}
             >
