@@ -1,6 +1,7 @@
 """The Open-Meteo daily budget when the Actions cache misbehaves (spec P12, ruling Q2 and the loop-2 budget ruling:
 under 10,000 calls a day INCLUDING cache misses, push and manual runs; a restored ledger from an earlier UTC day is
-unknown spend, not 0, and a run with an unknown ledger must not refetch the full history).
+unknown spend, not 0, and a run with an unknown ledger must not refetch the full history). One accepted exception
+(OR-2): a cache save failing all day, since an earlier day's ledger is trusted for LEDGER_TRUSTED_HOURS.
 
 Cases from the loop-2 reviews: upstream good citizen (UGC2-1, UGC2-2, UGC2-3), on-call SRE (SRE2-3) and spec auditor
 (SA2-2). Every run goes through build_forecast.build() with the counting fake and virtual clock from test_budget.py;
@@ -34,10 +35,12 @@ class CacheFailureDays(unittest.TestCase):
         report(title, [("calls/day", f"{fake.weight():.0f}"), ("limit", LIMIT_DAY)])
         self.assertLess(fake.weight(), LIMIT_DAY)
 
-    def test_cache_save_failing_all_day_restores_yesterdays_ledger(self):  # UGC2-1, SA2-2
+    def test_cache_save_failing_all_day_is_the_accepted_budget_gap(self):  # UGC2-1, SA2-2, OR-2
         """actions/cache/save fails (only a warning) while restore works: every run gets back the cache saved at
-        yesterday's last run. Only the day's first run may trust that ledger (it is 3 hours old); later runs can't
-        know what today spent, so they fetch no history."""
+        yesterday's last run, and that ledger is within LEDGER_TRUSTED_HOURS, so every run refetches the history.
+        The owner accepted this gap (OR-2, 2026-12-19): with the real cron ~10 h apart, a shorter trust window would
+        skip the history fetch most days. Against the real API the daily limit stops the day at 10,000 and runs
+        republish the last good forecast. Bounded here: one full run per scheduled run, nothing more."""
         fake = OpenMeteoFake()
         d = Day(self, fake)
         yesterday = d.root / "yesterday"
@@ -47,9 +50,10 @@ class CacheFailureDays(unittest.TestCase):
             shutil.rmtree(d.cache)
             shutil.copytree(yesterday, d.cache)
             statuses.append(d.run(t)[0])
-        self.assert_under_limit(fake, "cache save failing all day (restore returns yesterday's cache)")
-        self.assertEqual(fake.count(HISTORY), 18, "the full history is fetched once, by the day's first run")
-        self.assertEqual(set(statuses), {"ok"})
+        report("cache save failing all day (accepted gap)", [("calls/day", f"{fake.weight():.0f}")])
+        self.assertEqual(fake.count(HISTORY), 18 * len(CRON_RUNS), "each run fetches the full history once")
+        self.assertLessEqual(fake.weight(), len(CRON_RUNS) * 2_200)
+        self.assertEqual(statuses, ["ok"] * len(CRON_RUNS))
 
     def test_cache_lost_three_times_in_a_day(self):  # UGC2-2
         fake = OpenMeteoFake()
@@ -113,14 +117,14 @@ class CacheFailureDays(unittest.TestCase):
             statuses.append(d.run(t)[0])
         self.assertEqual(statuses, ["ok"] * len(CRON_RUNS))
 
-    def test_a_dropped_midnight_run_costs_no_extra_history(self):
-        """GitHub sometimes drops a scheduled run. Yesterday's ledger is then too old to trust at 03:17: that run and
-        the rest of the day grade with yesterday's history, and the day stays cheap."""
+    def test_a_dropped_midnight_run_still_refreshes_history_once(self):  # OR-2
+        """GitHub often drops scheduled runs (median 10 h between runs). Yesterday's ledger is still trusted at
+        03:17, so that run fetches the day's history once, and the rest of the day reuses it."""
         fake = OpenMeteoFake()
         d = Day(self, fake)
         statuses = [d.run(t)[0] for t in CRON_RUNS[1:]]
         self.assertEqual(set(statuses), {"ok"})
-        self.assertEqual(fake.count(HISTORY), 0)
+        self.assertEqual(fake.count(HISTORY), 18, "the full history is fetched once that day")
         self.assertLess(fake.weight(), LIMIT_DAY)
 
 

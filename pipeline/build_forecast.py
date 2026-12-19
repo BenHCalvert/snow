@@ -59,7 +59,8 @@ ENGINE_SECONDS = (60, 600)  # the engine gets what is left of STEP_SECONDS, with
 DAILY_CALLS_CAP = 8_000  # Open-Meteo calls per UTC day across runs; the free tier is 10,000
 # A run that can't trust the ledger sends only the forecast (~350 calls); this caps it even with every retry.
 COLD_RUN_CALLS_CAP = 1_200
-LEDGER_TRUSTED_HOURS = 5  # an earlier day's ledger means "nothing spent today" only if written this recently
+LEDGER_TRUSTED_HOURS = 30  # an earlier day's ledger means "nothing spent today" only if written this recently; scheduled runs
+# arrive about 10 h apart (up to ~26 h), so a shorter window would skip the day's history fetch most days (OR-2)
 CRON_EVERY_HOURS = 3  # deploy.yml "17 */3 * * *": scheduled runs left today, for what an untrusted run leaves them
 HISTORY_TRIES_PER_DAY = 2  # stations whose history failed are retried once more that day, then use yesterday's
 
@@ -119,8 +120,9 @@ def previous_history_cache(cache, day):
 def load_ledger(cache, now):
     """Open-Meteo calls already sent today, and how many times today's history fetch has run. None if this run can't
     know what today already spent: no readable ledger (the cache came back empty), or one from an earlier day that
-    wasn't written in the last LEDGER_TRUSTED_HOURS. At the day's first run the ledger is the previous run's, 3 hours
-    old; an older one is what the cache restore returns while saves are failing, and runs since then went uncounted."""
+    wasn't written in the last LEDGER_TRUSTED_HOURS. At the day's first run the ledger is the previous run's, usually
+    3 to 26 hours old because GitHub runs the cron late or skips it; an older one means runs went uncounted. While
+    cache saves fail, every run gets the same earlier ledger back and refetches the history (accepted gap, OR-2)."""
     day = now.date().isoformat()
     try:
         d = json.loads((cache / "ledger.json").read_text())

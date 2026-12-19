@@ -77,8 +77,8 @@ jobs:
         run: python pipeline/build_data.py
 
       # Verification history costs ~21 Open-Meteo calls per station, so it's fetched once per UTC day and kept
-      # here between runs, with a ledger of today's calls. Deleting this cache only means the next run fetches it
-      # again. It is saved right after the forecast step, even if a later step fails, so a failed job doesn't make
+      # here between runs, with a ledger of today's calls. Deleting it makes the next run skip the history fetch
+      # for the rest of that UTC day (grading uses the newest cached history or prior weights). It is saved right after the forecast step, even if a later step fails, so a failed job doesn't make
       # the next run spend the day's Open-Meteo budget again.
       - name: Restore forecast cache
         id: forecast-cache

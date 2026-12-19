@@ -90,18 +90,22 @@ once a day (#12), so a normal day is about 4,600 calls, under the free tier's 10
 a ledger of the day's calls, and runs stop at 8,000 a day. The cache is saved right after the forecast step, even
 when a later step fails.
 **When the cache fails:** the ledger lives in the cache, so a cache that comes back empty, or one a failing save left
-behind, can't say what today has spent. A ledger from an earlier UTC day is trusted only if it was saved in the last 5
-hours (the previous run's, at the day's first run); otherwise today's spend is unknown, not zero. A run with unknown
+behind, can't say what today has spent. A ledger from an earlier UTC day is trusted only if it was saved in the last 30
+hours: GitHub runs the 3-hourly cron late or skips it, so the previous run is usually 10 or more hours back, and a shorter
+window would skip the day's history fetch on most days. Otherwise today's spend is unknown, not zero. A run with unknown
 spend fetches no history that day (it grades with the newest history the cache has, or prior weights), sends only the
 forecast (about 350 calls), and may send at most 1,200 calls with every retry: even 8 such runs stay under 10,000. The
 ledger it leaves blocks history fetches for the rest of the day and counts the cap as spent, except what the day's
 remaining scheduled runs need. A run that the cap would cut short republishes the last good forecast rather than a
-partial one. The tests replay the bad days: the cache save failing all day, the cache lost three times, the cache down
-all day with pushes and manual runs, and 30 pushes with one lost cache. All stay under 10,000 (the busiest about 9,500).
-Known limits: a day that had already spent the full 8,000 early (about 17 pushes or manual runs before 09:00 UTC) and
-then lost its cache could pass 10,000, because the runs after the loss may still send the forecast calls of the day's
-remaining scheduled runs (at most 8 × ~350). And with no cache all day, every run costs about 350, so more than about 28
-runs that day (the 8 scheduled plus 20 pushes or manual runs) would pass it too.
+partial one. The tests replay the bad days: the cache lost three times, the cache down all day with pushes and manual
+runs, and 30 pushes with one lost cache. All stay under 10,000 (the busiest about 9,500).
+Known limits: if cache saves fail all day while restores work, every run gets yesterday's ledger back, trusts it, and
+refetches the history: about 17,600 calls on 8 runs. Open-Meteo then refuses calls past its daily limit and the runs
+republish the last good forecast. We accept this because the alternative froze grading on most normal days. Also, a
+day that had already spent the full 8,000 early (about 17 pushes or manual runs before 09:00 UTC) and then lost its
+cache could pass 10,000, because the runs after the loss may still send the forecast calls of the day's remaining
+scheduled runs (at most 8 × ~350). And with no cache all day, every run costs about 350, so more than about 28 runs that
+day (the 8 scheduled plus 20 pushes or manual runs) would pass it too.
 **Time limits:** every request has a hard wall-clock limit. The step sends no new request after 10 minutes, and a daily
 or hourly limit from Open-Meteo stops the run's requests at once. The step stops itself at 14 minutes (or when it gets
 SIGTERM) and falls back; the workflow runs it under a 15-minute `timeout`, and a step that always runs, `--ensure`,
@@ -130,8 +134,8 @@ database or committing data to the repo, which breaks decision #1.
 **Decision:** Every run recomputes skill from scratch over the last 60 days: past forecasts by lead day come from
 Open-Meteo's Previous Runs API, observed precipitation from each station's gauge (`PREC` tomorrow minus `PREC` today).
 Only wet days count. The history request is the expensive one (about 21 Open-Meteo calls per station), so it is fetched
-once per day and kept in the Action's cache, which is a rate-limit memo, not state: delete it and the next run rebuilds
-the same result.
+once per day and kept in the Action's cache, which is a rate-limit memo, not state: delete it and grading falls back
+to prior weights until the next UTC day's fetch.
 **Trade-offs:** We are limited to what the Previous Runs API keeps, and a 60-day window forgets last season. Gauges under-catch
 blowing snow, so every model can look wet or dry at a windy site; the blend still ranks models correctly relative to
 the gauge. In exchange: no database, no commits, $0, and a bad day of data can't corrupt anything permanently.
