@@ -28,8 +28,8 @@
 | 5 Perf measurement | pending |
 | 6 Cross-check (loop 1) | done for 7 of 8 reports, see crosscheck-loop1.md |
 | 7 Report (loop 1) | loop-1 packet pushed (fe355d2); merged report written at the end |
-| 8 Fix (loop 1) | engine, web, pipeline merged into session branch at 932e53f (all suites green: engine 128, pipeline 96, web 143 + 3 skipped); docs fixer running |
-| 9 Re-review (loop 2, new pinned SHA) | pending |
+| 8 Fix (loop 1) | engine, web, pipeline merged into session branch at 932e53f (all suites green: engine 128, pipeline 96, web 143 + 3 skipped); docs merged; orchestrator fixed panel rain help text. Loop-2 pinned SHA 0e1bc12 (engine 128, pipeline 110, web 143 + 3 skipped) |
+| 9 Re-review (loop 2, pinned 0e1bc12) | running |
 | 10 Fix (loop 2) + final report | pending |
 
 ## Agents
@@ -50,7 +50,7 @@
 | On-call SRE (loop 1) | a73220f646de4269e | .claude/worktrees/agent-a73220f646de4269e | 46ea647 | done: 12 confirmed (3 high) |
 | Upstream good citizen (loop 1) | a25f01fbae326fafa | .claude/worktrees/agent-a25f01fbae326fafa | 46ea647 | done: 2 high, 4 medium, 4 low |
 | Spec auditor (loop 1) | a0ce8d0844179b8fa | .claude/worktrees/agent-a0ce8d0844179b8fa | 46ea647 | done: 19 contradictions, 6 suspicions |
-| Future maintainer (loop 1) | a3f7b3f039a5d6356 | own worktree | 46ea647 | running |
+| Future maintainer (loop 1) | a3f7b3f039a5d6356 | .claude/worktrees/agent-a3f7b3f039a5d6356 | 46ea647 | STOPPED by orchestrator: stuck on a permission prompt about 50 min, no report; replaced in loop 2 |
 
 ## Notes
 
@@ -58,4 +58,4 @@
 | Fixer engine (loop 1) | a08a3cea80402c2d4 | .claude/worktrees/agent-a08a3cea80402c2d4, branch fix/loop1-engine | from 46ea647 | done: 4 commits, engine 128 pass, web 53 pass (WASM parity runs) |
 | Fixer pipeline (loop 1) | a658ec6ed93ad76fe | .claude/worktrees/agent-a658ec6ed93ad76fe, branch fix/loop1-pipeline | from 46ea647 | done: 5 commits, pipeline 96 pass |
 | Fixer web (loop 1) | a9663cf779e2981c5 | .claude/worktrees/agent-a9663cf779e2981c5, branch fix/loop1-web | from 46ea647 | done: 7 commits, web 138 pass |
-| Fixer docs (loop 1) | aaf0f7c85349e5cde | own worktree, branch fix/loop1-docs | from 932e53f | running |
+| Fixer docs (loop 1) | aaf0f7c85349e5cde | .claude/worktrees/agent-aaf0f7c85349e5cde, branch fix/loop1-docs | from 932e53f | done: 3 commits, 14 doc gates |
