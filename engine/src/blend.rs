@@ -6,7 +6,8 @@
 //!   Each day publishes these effective weights (`Day::w`).
 //! * A day's snow is the sum of its blended hours. The range is the weighted 20th-80th percentile of the
 //!   models' own daily totals, so it shows how much the models disagree.
-//! * Temperatures are the weighted mean of the models' daily max and min.
+//! * Temperatures are the weighted mean of the models' daily max and min, with the same weights as the snow: a
+//!   model "not used" that day doesn't move the high or low (they feed the day's call).
 //! * Wind: weighted mean of the models' daily mean and peak sustained speed and peak gust, and a prevailing
 //!   direction from a circular mean weighted by blend weight times speed. Only the models the day's snow uses
 //!   count (same weights as the snow), and the Wind loading thresholds see the values before rounding.
@@ -22,6 +23,9 @@ use crate::obs::ObsDay;
 use crate::slr::split;
 use crate::time::{date_string, interval_day, local_day, HOUR};
 use crate::weights::{Params, LEADS};
+
+/// The range shown with a forecast, daily and over 72 hours: the models' weighted 20th to 80th percentile (C14).
+const RANGE: (f64, f64) = (0.2, 0.8);
 
 /// Station facts the blend needs besides model output.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -294,11 +298,15 @@ pub fn blend(h: &Hourly, p: &Params, ctx: &Context, now: i64, disabled: &[String
         let mut tmins = Vec::new();
         let mut winds = Vec::new();
         let mut used_w = BTreeMap::new();
+        // Same rule as the hourly blend: only the models that cover the day, unless none does (the window's ends).
+        let any_cover = (0..models.len()).any(|k| covers(k, day));
         for (k, ((id, _), md)) in models.iter().zip(&model_days).enumerate() {
             let w = p.weight(id, lead);
             let wind = model_wind[k].get(&day).copied();
             let Some(d) = md.get(&day) else { continue };
-            if let (Some(x), Some(n_)) = (d.tmax, d.tmin) {
+            // The high and low feed the day's call, so a model "not used" that day must not move them either.
+            let used = !any_cover || covers(k, day);
+            if let (true, Some(x), Some(n_)) = (used, d.tmax, d.tmin) {
                 tmaxes.push((x, w));
                 tmins.push((n_, w));
             }
@@ -331,8 +339,8 @@ pub fn blend(h: &Hourly, p: &Params, ctx: &Context, now: i64, disabled: &[String
         let day_w: BTreeMap<String, f64> =
             used_w.into_iter().map(|(id, w)| (id, (w / total_w * 1000.0).round() / 1000.0)).collect();
         let wind = blend_wind_exact(&winds);
-        let lo = weighted_percentile(&snows, 0.2);
-        let hi = weighted_percentile(&snows, 0.8);
+        let lo = weighted_percentile(&snows, RANGE.0);
+        let hi = weighted_percentile(&snows, RANGE.1);
         // The blend is a weighted mean, so keep it inside its own range when the percentiles are tight.
         let (lo, hi) = match (snow, lo, hi) {
             (Some(s), Some(l), Some(u)) => (Some(l.min(s)), Some(u.max(s))),
@@ -419,8 +427,8 @@ fn window(
             totals.push((got.iter().map(|x| x.0).sum::<f64>(), w));
         }
     }
-    let lo = weighted_percentile(&totals, 0.2).unwrap_or(snow).min(snow);
-    let hi = weighted_percentile(&totals, 0.8).unwrap_or(snow).max(snow);
+    let lo = weighted_percentile(&totals, RANGE.0).unwrap_or(snow).min(snow);
+    let hi = weighted_percentile(&totals, RANGE.1).unwrap_or(snow).max(snow);
     Some((snow, lo, hi))
 }
 

@@ -232,6 +232,42 @@ mod tests {
         assert!(!tagged(&[DayInput { wind_max: None, gust: None, ..day(6.0, 28.0, 15.0) }], 0));
     }
 
+    /// The thresholds written inline above, pinned on both sides so a slip shows up here (M-10).
+    #[test]
+    fn inline_thresholds_hold_at_their_edges() {
+        let has = |v: &Verdict, tag: &str| v.tags.iter().any(|t| t == tag);
+        // Yesterday's observed precipitation counts as rain only above 34°F.
+        let obs = |tmax: f64| Some(ObsDay { precip: Some(0.2), tmax: Some(tmax), tmin: Some(25.0) });
+        assert_eq!(calls(&[day(0.0, 30.0, 25.0)], obs(34.5), None)[0].call, Some(Call::CrustRisk));
+        assert_eq!(calls(&[day(0.0, 30.0, 25.0)], obs(34.0), None)[0].call, Some(Call::NoNewSnow));
+        // A day is rain risk when models with 40% of the weight or more rain.
+        let split =
+            |share: f64| DayInput { rain: Some(0.05), precip: Some(0.4), rain_share: share, ..day(2.0, 34.0, 30.0) };
+        assert_eq!(call_of(&[split(0.4)])[0], Some(Call::RainRisk));
+        assert_eq!(call_of(&[split(0.39)])[0], Some(Call::Dense));
+        // Crust risk: under 3" of new snow and a low at or below 30°F after a warm day.
+        let after_warm = |d: DayInput| call_of(&[day(0.0, 40.0, 25.0), d])[1];
+        assert_eq!(after_warm(day(2.9, 30.0, 18.0)), Some(Call::CrustRisk));
+        assert_eq!(after_warm(day(3.0, 30.0, 18.0)), Some(Call::LightSnow));
+        assert_eq!(after_warm(day(0.0, 30.0, 30.0)), Some(Call::CrustRisk));
+        assert_eq!(after_warm(day(0.0, 30.0, 30.5)), Some(Call::NoNewSnow));
+        // Stayed cold: under 1" today after 3" or more at the sensor.
+        let cold = |snow: f64, recent: f64| calls(&[day(snow, 22.0, 5.0)], None, Some(recent))[0].call;
+        assert_eq!(cold(0.0, 3.0), Some(Call::StayedCold));
+        assert_eq!(cold(0.0, 2.9), Some(Call::NoNewSnow));
+        assert_eq!(cold(0.9, 6.0), Some(Call::StayedCold));
+        assert_eq!(cold(1.0, 6.0), Some(Call::LightSnow));
+        // Refreeze tags follow a high of 34°F or more: solid at or below 22°F, weak at or below 28°F.
+        let refreeze =
+            |prev_tmax: f64, tmin: f64| calls(&[day(0.0, prev_tmax, 25.0), day(0.0, 30.0, tmin)], None, None);
+        assert!(has(&refreeze(34.0, 18.0)[1], "Solid refreeze"));
+        assert!(refreeze(33.9, 18.0)[1].tags.iter().all(|t| !t.contains("refreeze")));
+        assert!(has(&refreeze(34.0, 22.0)[1], "Solid refreeze"));
+        assert!(has(&refreeze(34.0, 22.5)[1], "Weak refreeze"));
+        assert!(has(&refreeze(34.0, 28.0)[1], "Weak refreeze"));
+        assert!(has(&refreeze(34.0, 28.5)[1], "No refreeze"));
+    }
+
     #[test]
     fn out_of_range_days_get_no_call() {
         let c = calls(&[DayInput::default()], None, None);
