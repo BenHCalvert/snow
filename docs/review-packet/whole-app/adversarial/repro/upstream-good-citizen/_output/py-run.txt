@@ -1,0 +1,124 @@
+864 stations; fetching 2025-10-01..2026-12-19
+
+== build_data.py, NRCS /data answering 503
+   data batches                                               35
+   data requests sent                                         28
+   max in flight                                              4
+.864 stations; fetching 2025-10-01..2026-12-19
+wrote 864 stations to /tmp/tmpr9aj50kq
+
+== build_data.py, NRCS healthy
+   requests per run                                           47
+   max in flight                                              4
+   per day at 8 runs                                          376
+.
+== push-heavy day (cache kept)
+   extra push/manual runs to reach 10,000                     16
+   calls with that many                                       10201
+F
+== cache miss: 8 cron runs, no cache restored
+   requests                                                   184
+   calls/day                                                  17579
+   limit                                                      10000
+F
+== one history batch always 502
+   failed history attempts/day                                32
+   calls spent on failed attempts/day                         3401
+   total attempted calls/day                                  7928
+F
+== steady state: 8 cron runs, cache restored every run
+   forecast requests / calls                                  40 / 2784
+   history requests / calls                                   18 / 1849
+   total calls/day                                            4633  (docs P13: ~2,800-3,000)
+.
+== rolling windows on a cache-miss run
+   max calls in any 60 s                                      468
+   max calls in any hour                                      2197
+   run duration from budget waits (s)                         240
+.
+== daily limit hit in run 1, batch 3
+   requests answered 'daily limit' (whole day)                9
+   statuses                                                   ok,stale,stale,stale,stale,stale,stale,stale
+.
+== hourly limit hit at the history fetch
+   history requests sent into the hourly limit                72
+   sleep seconds in build_forecast.py                         5490 (job timeout 2700)
+   status                                                     ok
+F
+== hourly limit hit at the start of a run
+   requests sent into the hourly limit                        20
+   sleep seconds in build_forecast.py                         1525 (job timeout 2700)
+   status                                                     unavailable
+F
+== Previous Runs API down all day
+   history requests per run                                   72
+   history requests per day                                   576
+   attempted calls/day (if failed requests are billed)        61964
+   backoff seconds per run                                    1225
+F
+======================================================================
+FAIL: test_busy_push_day_with_cache (pipeline.tests.test_upstream_budget.OpenMeteoDailyTotals.test_busy_push_day_with_cache)
+push to main also runs the full pipeline (deploy.yml `on: push`). How many pushes/dispatches in one UTC
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/workspace/snow/.claude/worktrees/agent-a25f01fbae326fafa/pipeline/tests/test_upstream_budget.py", line 197, in test_busy_push_day_with_cache
+    self.assertGreater(pushes, 20, f"{pushes} push/dispatch runs in one UTC day exceed 10,000; nothing counts or "
+    ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+                                   "caps the daily total")
+                                   ^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 16 not greater than 20 : 16 push/dispatch runs in one UTC day exceed 10,000; nothing counts or caps the daily total
+
+======================================================================
+FAIL: test_cache_miss_day_every_run_refetches_history (pipeline.tests.test_upstream_budget.OpenMeteoDailyTotals.test_cache_miss_day_every_run_refetches_history)
+The cache is saved only when the whole build job succeeds (actions/cache post step). A job that fails
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/workspace/snow/.claude/worktrees/agent-a25f01fbae326fafa/pipeline/tests/test_upstream_budget.py", line 178, in test_cache_miss_day_every_run_refetches_history
+    self.assertLess(total, LIMIT_DAY, "cache-miss day exceeds the 10,000/day free tier (P12, Q2 ruling)")
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 17578.97142857143 not less than 10000 : cache-miss day exceeds the 10,000/day free tier (P12, Q2 ruling)
+
+======================================================================
+FAIL: test_one_history_batch_persistently_failing (pipeline.tests.test_upstream_budget.OpenMeteoDailyTotals.test_one_history_batch_persistently_failing)
+One batch of 5 stations that the Previous Runs API keeps answering 502 for: it stays `missing`, so every
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/workspace/snow/.claude/worktrees/agent-a25f01fbae326fafa/pipeline/tests/test_upstream_budget.py", line 219, in test_one_history_batch_persistently_failing
+    self.assertLess(failed_w, 1000, "a single bad batch is retried 4x on every run all day")
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 3401.1428571428573 not less than 1000 : a single bad batch is retried 4x on every run all day
+
+======================================================================
+FAIL: test_hourly_limit_during_the_history_fetch (pipeline.tests.test_upstream_budget.OpenMeteoRetryStorms.test_hourly_limit_during_the_history_fetch)
+Same, but the hourly limit is hit after the forecast (the history fetch is the heavy part).
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/workspace/snow/.claude/worktrees/agent-a25f01fbae326fafa/pipeline/tests/test_upstream_budget.py", line 265, in test_hourly_limit_during_the_history_fetch
+    self.assertLess(slept, JOB_TIMEOUT_S, "the waits alone exceed the job's 45-minute timeout")
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 5490.0 not less than 2700 : the waits alone exceed the job's 45-minute timeout
+
+======================================================================
+FAIL: test_hourly_limit_is_retried_and_outlives_the_job (pipeline.tests.test_upstream_budget.OpenMeteoRetryStorms.test_hourly_limit_is_retried_and_outlives_the_job)
+429 "Hourly API request limit exceeded": not 'daily', so each batch is retried 4 times with a 60 s wait
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/workspace/snow/.claude/worktrees/agent-a25f01fbae326fafa/pipeline/tests/test_upstream_budget.py", line 250, in test_hourly_limit_is_retried_and_outlives_the_job
+    self.assertLess(fake.count(), 10, "keeps sending into an hourly limit")
+    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 20 not less than 10 : keeps sending into an hourly limit
+
+======================================================================
+FAIL: test_previous_runs_api_down_all_day (pipeline.tests.test_upstream_budget.OpenMeteoRetryStorms.test_previous_runs_api_down_all_day)
+Previous Runs API answers 503 to everything. No circuit breaker: every batch is tried 4 times, every
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/workspace/snow/.claude/worktrees/agent-a25f01fbae326fafa/pipeline/tests/test_upstream_budget.py", line 237, in test_previous_runs_api_down_all_day
+    self.assertLessEqual(hist_req // len(CRON_RUNS), 18 + 3, "no circuit breaker after repeated 5xx")
+    ~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 72 not less than or equal to 21 : no circuit breaker after repeated 5xx
+
+----------------------------------------------------------------------
+Ran 11 tests in 1.665s
+
+FAILED (failures=6)

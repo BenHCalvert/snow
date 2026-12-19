@@ -1,0 +1,66 @@
+
+== page open, Boise 4 h (default)
+   NRCS requests                                        2
+   NRCS stations                                        45
+   NRCS max in flight                                   2
+   Open-Meteo requests                                  0
+   OpenFreeMap requests                                 24
+   AWS terrain requests                                 39
+   WebGL map                                            true
+
+== attribution, desktop 1280x800
+   map                                                  {"text":"Terrain Tiles (USGS 3DEP, SRTM) | OpenFreeMap © OpenMapTiles Data from OpenStreetMap","classes":"maplibregl-ctrl maplibregl-ctrl-attrib maplibregl-compact maplibregl-compact-show","open":true,"innerVisible":true}
+   footer                                               {"text":"Data: NRCS SNOTEL. Daily snapshot built 12/19/2026, 5:28:00 AM, topped up with live hourly readings when you open the page or tap Refresh. Drive times assume summer roads, so check closures before you go. Faded dots haven't reported in 2+ days. Forecast: Weather data by Open-Meteo.com (CC BY 4.0), blended and verified here.","links":["Weather data by Open-Meteo.com -> https://open-meteo.com/","CC BY 4.0 -> https://creativecommons.org/licenses/by/4.0/"]}
+
+== attribution after one map drag
+   classes                                              maplibregl-ctrl maplibregl-ctrl-attrib maplibregl-compact
+   innerVisible                                         false
+
+== attribution, mobile 390x844
+   classes                                              maplibregl-ctrl maplibregl-ctrl-attrib maplibregl-compact maplibregl-compact-show
+   innerVisible                                         true
+   footerTop                                            2215.796875
+   viewportH                                            844
+
+== Refresh spam for 10 s, list view (Boise 4 h)
+   effective taps                                       20
+   NRCS requests from taps                              40
+   NRCS requests per minute (extrapolated)              240
+   Open-Meteo requests                                  0
+
+== site open with published forecast > 6 h old
+   Open-Meteo on first open                             1
+   Open-Meteo after 5 close/reopen                      6
+   Open-Meteo after opening a 2nd site                  7
+   NRCS requests                                        2
+
+== Refresh spam for 10 s with a site open (Open-Meteo 4 s, NRCS 200 ms)
+   effective taps                                       21
+   Open-Meteo requests from taps                        21
+   Open-Meteo max in flight                             10
+   Open-Meteo calls billed (x4 weight)                  84
+   NRCS requests from taps                              42
+
+== slider sweep 4->8 h, then all hubs at 8 h
+   NRCS requests for the slider sweep                   6
+   NRCS requests total                                  31
+   stations requested                                   833
+   distinct stations                                    833
+   hubs                                                 18
+   NRCS max in flight                                   4
+
+== NRCS down, SLC 4 h, 6 slider nudges
+   NRCS on open                                         3
+   NRCS after 6 nudges                                  21
+   stations re-requested                                684
+   label                                                Couldn't reach NRCS. Showing snapshot from 1 hr ago.
+
+== shared link ?from=slc&hours=99
+   NRCS requests                                        9
+   stations                                             345
+   NRCS max in flight                                   4
+
+== idle tab for 3 min (site open)
+   NRCS during idle                                     0
+   Open-Meteo during idle                               0
+

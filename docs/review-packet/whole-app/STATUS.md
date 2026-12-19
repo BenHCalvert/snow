@@ -1,0 +1,57 @@
+# Review status: Snow Within Reach (whole app)
+
+- Target: whole repository (web/, engine/, pipeline/, .github/workflows/deploy.yml, .claude/skills/snotel-data/)
+- Pinned SHA: 46ea64769de440d5acfa8d96f2eb5a0cffb4925b
+- Branch for report: claude/festive-clarke-s6iy9m (report files only; nothing to main)
+- Started: 2026-12-19
+
+## Approvals (given by the user before leaving for the weekend)
+
+| Item | Decision |
+|---|---|
+| Scope | Adapted set: review packet, static performance review, reviewers Hostile data source, Confused client, On-call SRE, Upstream good citizen, Spec auditor, Future maintainer. Skipped: verify-access-controls (no auth or tenants; reduced to a CI permissions/secrets check), Prompt injector (no AI client or LLM) |
+| Phase 2 specs | Approved by delegation. Agent-drafted from README and DECISIONS; every assumed item marked ASSUMED for the user's review |
+| Default budgets | Mobile 4G: first map visible <= 3 s; Refresh <= 5 s; Action well inside 45-min timeout; Open-Meteo < 10,000 calls/day |
+| Live APIs | Full live pipeline run approved (Phase 5 only, once). Other agents: fixtures, at most 20 live spot calls each |
+| Environment | This cloud container. Never touches the live site or main |
+| Save | Commit and push report files only (docs/review-packet/) to claude/festive-clarke-s6iy9m; publish a private report page |
+| Product code | Updated by the user mid-run: fix confirmed findings and clear optimizations, then re-review; up to 2 full loops. Fixes are committed to claude/festive-clarke-s6iy9m only (never main, so no deploy). Each fix must pass cargo fmt/test, pipeline tests, web tsc + tests. Not done without the user: changes that reverse a DECISIONS.md entry, materially change user-visible behavior, or add dependencies (listed in the report instead). Reviewers stay report-only; fixes are made by a separate fixer step |
+
+## Phases
+
+| Phase | Status |
+|---|---|
+| 1 Inventory | done (inventory.md, 42 entry points) |
+| 2 Specs | done (specs.md); 16 open questions given interim rulings by delegation, see specs.md end |
+| 3 Packet + static perf | running (loop 1) |
+| 4 Adversarial | running (loop 1) |
+| 5 Perf measurement | pending |
+| 6 Cross-check (loop 1) | done for 7 of 8 reports, see crosscheck-loop1.md |
+| 7 Report (loop 1) | pending |
+| 8 Fix (loop 1) | pending |
+| 9 Re-review (loop 2, new pinned SHA) | pending |
+| 10 Fix (loop 2) + final report | pending |
+
+## Agents
+
+| Role | Agent ID | Worktree | SHA | Status |
+|---|---|---|---|---|
+| Inventory + specs | a91dc5657511dcc20 | main checkout, read-only | 46ea647 | done |
+
+## Baseline at 46ea647 (orchestrator, before any change)
+
+- engine `cargo test --locked`: 74 passed (64 unit, 3 + 7 integration), 0 failed; `cargo fmt --check` clean
+- pipeline `python3 -m unittest discover -s pipeline/tests`: 31 passed
+- web `npm ci && tsc -b`: clean; `npm test`: 50 passed, 3 skipped (engine.node.test.ts skips without built WASM)
+| Agent B packet (loop 1) | aaf8a52205c49ffc9 | .claude/worktrees/agent-aaf8a52205c49ffc9 | 46ea647 | done: 73 gates, 39 PASSING, 34 FAILING |
+| Agent C static perf (loop 1) | a8a1ebfc457b55936 | .claude/worktrees/agent-a8a1ebfc457b55936 | 46ea647 | done: 4 budgets fail |
+| Hostile data source (loop 1) | a13cbb63e49caa047 | .claude/worktrees/agent-a13cbb63e49caa047 | 46ea647 | done: 4 high, 8 medium, 7 low |
+| Confused client (loop 1) | a1e1ba805bfc11e0c | .claude/worktrees/agent-a1e1ba805bfc11e0c | 46ea647 | done: 3 high, 4 medium, 8 low |
+| On-call SRE (loop 1) | a73220f646de4269e | .claude/worktrees/agent-a73220f646de4269e | 46ea647 | done: 12 confirmed (3 high) |
+| Upstream good citizen (loop 1) | a25f01fbae326fafa | .claude/worktrees/agent-a25f01fbae326fafa | 46ea647 | done: 2 high, 4 medium, 4 low |
+| Spec auditor (loop 1) | a0ce8d0844179b8fa | .claude/worktrees/agent-a0ce8d0844179b8fa | 46ea647 | done: 19 contradictions, 6 suspicions |
+| Future maintainer (loop 1) | a3f7b3f039a5d6356 | own worktree | 46ea647 | running |
+
+## Notes
+
+- 06:37 UTC: the upstream reviewer reported a daily-limit 429 from Open-Meteo for this container. Orchestrator re-check at 06:37 UTC: 200 OK, per-minute limit 600, 599 remaining. Not reproduced (the container shares egress with other users, so the limit state is not ours to control). Phase 5 re-checks before the live run and waits for the 00:00 UTC reset if it is limited. Live calls from this container do not count against the GitHub Action's quota (different IP).

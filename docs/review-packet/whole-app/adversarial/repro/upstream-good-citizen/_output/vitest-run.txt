@@ -1,0 +1,22 @@
+
+ RUN  v2.1.9 /workspace/snow/.claude/worktrees/agent-a25f01fbae326fafa/web
+
+stdout | src/upstream.counting.test.ts > fetchLive fan-out (P5, P17) > 45 stations -> 2 requests, at most 4 at once
+fetchLive(45): 2 requests, max 2 in flight, longest URL 924 chars
+
+stdout | src/upstream.counting.test.ts > fetchLive fan-out (P5, P17) > 105 stations -> 3 requests, at most 4 at once
+fetchLive(105): 3 requests, max 3 in flight, longest URL 924 chars
+
+stdout | src/upstream.counting.test.ts > fetchLive fan-out (P5, P17) > 345 stations -> 9 requests, at most 4 at once
+fetchLive(345): 9 requests, max 4 in flight, longest URL 924 chars
+
+stdout | src/upstream.counting.test.ts > browser Open-Meteo request weight > one Refresh with a site open costs 4 Open-Meteo calls (5 variables x 8 models / 10)
+browser Open-Meteo request weight: 4
+
+ ✓ src/upstream.counting.test.ts (6 tests) 65ms
+
+ Test Files  1 passed (1)
+      Tests  6 passed (6)
+   Start at  06:34:58
+   Duration  353ms (transform 68ms, setup 0ms, collect 70ms, tests 65ms, environment 0ms, prepare 44ms)
+
