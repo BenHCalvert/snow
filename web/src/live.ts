@@ -107,6 +107,29 @@ const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart
 
 export type LiveResult = { data: Record<string, Live>; failed: string[] };
 
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v != null;
+
+/** The response shape `fetchLive` relies on (T8). Anything else is treated as a failed batch. */
+function isStations(body: unknown): body is ApiStation[] {
+  return (
+    Array.isArray(body) &&
+    body.every(
+      (st) =>
+        isObj(st) &&
+        typeof st.stationTriplet === "string" &&
+        (st.data == null ||
+          (Array.isArray(st.data) &&
+            st.data.every(
+              (d) =>
+                isObj(d) &&
+                isObj(d.stationElement) &&
+                typeof d.stationElement.elementCode === "string" &&
+                (d.values == null || (Array.isArray(d.values) && d.values.every((p) => isObj(p) && typeof p.date === "string")))
+            )))
+    )
+  );
+}
+
 /** Fetch the last ~4 days of hourly depth and SWE for these stations. Never rejects: failed stations are listed. */
 export async function fetchLive(triplets: string[], now = new Date()): Promise<LiveResult> {
   const begin = `${ymd(new Date(now.getTime() - 4 * 24 * HOUR))} 00:00`;
@@ -121,7 +144,9 @@ export async function fetchLive(triplets: string[], now = new Date()): Promise<L
     try {
       const r = await fetch(`${API}?${q}`, { signal: AbortSignal.timeout(TIMEOUT_MS) });
       if (!r.ok) throw new Error(String(r.status));
-      raw.push(...((await r.json()) as ApiStation[]));
+      const body: unknown = await r.json();
+      if (!isStations(body)) throw new Error("unexpected response shape");
+      raw.push(...body);
     } catch {
       failed.push(...b);
     }
@@ -132,7 +157,14 @@ export async function fetchLive(triplets: string[], now = new Date()): Promise<L
   }));
 
   const fetched = Date.now();
-  const el = (st: ApiStation, code: string) => st.data?.find((d) => d.stationElement.elementCode === code)?.values ?? [];
+  // Only readings inside the window asked for count: an unparseable or far-future stamp from one station must not
+  // become the "newest" reading that every other station is judged lagging against.
+  const last = parseStamp(end);
+  const el = (st: ApiStation, code: string) =>
+    (st.data?.find((d) => d.stationElement.elementCode === code)?.values ?? []).filter((p) => {
+      const ts = parseStamp(p.date);
+      return Number.isFinite(ts) && ts <= last;
+    });
   const newest = raw.reduce((m, st) => Math.max(m, lastStamp(el(st, "SNWD"))), -Infinity);
   const data: Record<string, Live> = {};
   for (const st of raw) data[st.stationTriplet] = summarize(el(st, "SNWD"), el(st, "WTEQ"), fetched, newest);
