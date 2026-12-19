@@ -58,9 +58,9 @@ class Budget:
 
     def pause(self, seconds, sleep=None, why="out of time for this run"):
         """Sleep, unless that would run past the deadline (then give up instead)."""
-        if seconds > self.time_left():
+        if not math.isfinite(seconds) or seconds > self.time_left():
             raise OpenMeteoError(why, stop=True)
-        (sleep or self.sleep)(seconds)
+        (sleep or self.sleep)(max(0.0, seconds))
 
     def wait_for(self, weight):
         if self.cap is not None and self.total + weight > self.cap:
@@ -123,10 +123,13 @@ def _read_error(e):
 
 
 def _retry_after(e):
+    """The wait a 429 asks for, in seconds; None when the header is missing or not a usable number (negative, NaN,
+    infinite or an HTTP date), so the caller uses its own default instead of raising on it."""
     try:
-        return float(e.headers.get("Retry-After"))
+        s = float(e.headers.get("Retry-After"))
     except Exception:
         return None
+    return s if math.isfinite(s) and s >= 0 else None
 
 
 def get(url, query, budget, tries=4, backoff=5.0, timeout=120, opener=urllib.request.urlopen, sleep=time.sleep):

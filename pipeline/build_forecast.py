@@ -309,7 +309,10 @@ def _build(out_dir, states, engine, cache, now, fetch, budget, ledger, cold=Fals
             openmeteo.PREVIOUS_RUNS_API, missing, lambda b: openmeteo.history_query(b, models, start, end),
             budget, HISTORY_BATCH, log=log))
         got, _ = get_hist()
-        history.update(scrub(got))
+        # A per-location error object is a failed station for this run: not cached, so it is retried and meanwhile
+        # uses yesterday's history.
+        got = {t: h for t, h in scrub(got).items() if isinstance(h, dict) and not h.get("error")}
+        history.update(got)
         if got:
             save_history_cache(cache, day, history)
     elif missing:

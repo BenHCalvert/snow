@@ -53,8 +53,10 @@ def clean_text(s, limit=TEXT_LIMIT):
 
 
 def no_workflow_commands(text):
-    """GitHub Actions treats a log line starting with `::` (or `##[`) as a command; make such lines plain text."""
-    return "\n".join("| " + ln if ln.lstrip().startswith(("::", "##[")) else ln for ln in str(text).split("\n"))
+    """GitHub Actions treats a log line starting with `::` (or `##[`) as a command; make such lines plain text. A bare
+    carriage return may start a new line in the log too, so it is turned into a line break first."""
+    lines = str(text).replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    return "\n".join("| " + ln if ln.lstrip().startswith(("::", "##[")) else ln for ln in lines)
 
 
 def read_body(response, seconds, clock=time.monotonic):

@@ -1,15 +1,17 @@
 """Pure functions that turn raw daily series into the numbers the app shows. Unit-tested."""
+import math
 import re
 from datetime import date, timedelta
 
-TRIPLET = re.compile(r"\d+:[A-Z]{2}:SNTL")
+TRIPLET = re.compile(r"[0-9]{1,10}:[A-Z]{2}:SNTL")  # ASCII digits only, and short: it becomes a file name
 # Generous box around the western states SNOTEL covers here (WA..NM, CA..SD). A station outside it is bad metadata.
 LAT_RANGE = (30.0, 50.0)
 LON_RANGE = (-126.0, -95.0)
 
 
 def valid_triplet(t) -> bool:
-    """Triplets end up in file names, so only `<number>:<STATE>:SNTL` is accepted."""
+    """Triplets end up in file names, so only `<number>:<STATE>:SNTL` is accepted (1 to 10 ASCII digits, as the
+    engine's check)."""
     return isinstance(t, str) and TRIPLET.fullmatch(t) is not None
 
 
@@ -60,7 +62,8 @@ def change_over(series, days):
 def pct_of_median(value, median):
     if value is None or median is None or median <= 0:
         return None
-    return round(100 * value / median)
+    pct = 100 * value / median
+    return round(pct) if math.isfinite(pct) else None  # a subnormal median overflows to infinity
 
 
 def is_stale(asof: str, today: date, max_age_days=2) -> bool:
