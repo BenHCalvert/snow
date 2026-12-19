@@ -92,6 +92,24 @@ class Workflow(unittest.TestCase):
         self.assertTrue(forecast < ensure[0] < site)
         self.assertRegex(all_steps[ensure[0]], r"if: always\(\)")
 
+    def test_m8_the_size_budgets_run_on_the_built_site(self):
+        """P2, P3 and P8 measure web/dist, so `npm test` (before the build) skips them. They must run again after
+        "Build site" and before the site is uploaded, with REQUIRE_BUILD=1 so a missing build fails, not skips."""
+        all_steps = steps(self.TEXT)
+        names = [s.split("\n")[0] for s in all_steps]
+        site = next(i for i, n in enumerate(names) if "Build site" in n)
+        upload = next(i for i, s in enumerate(all_steps) if "actions/upload-pages-artifact@" in s)
+        gate = [i for i, s in enumerate(all_steps) if "src/budgets.gates.node.test.ts" in s]
+        self.assertEqual(len(gate), 1, "one step runs the size budgets")
+        self.assertTrue(site < gate[0] < upload)
+        g = all_steps[gate[0]]
+        self.assertRegex(g, r'REQUIRE_BUILD: "1"')
+        self.assertRegex(g, r"working-directory: web")
+        self.assertRegex(g, r"run: npx vitest run src/budgets\.gates\.node\.test\.ts\s*$")
+        self.assertNotRegex(g, r"continue-on-error|if: ")
+        test = (WORKFLOW.parents[2] / "web/src/budgets.gates.node.test.ts").read_text()
+        self.assertIn('process.env.REQUIRE_BUILD === "1"', test)
+
 
 if __name__ == "__main__":
     unittest.main()

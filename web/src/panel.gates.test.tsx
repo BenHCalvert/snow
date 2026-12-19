@@ -185,6 +185,20 @@ describe("Browser calls to Open-Meteo and the engine (P15, C44, C28)", () => {
     expect(urls.filter((u) => u.includes(OPEN_METEO))).toHaveLength(1);
   });
 
+  // M-9: the 6-hour line itself, so a shorter interval (more automatic Open-Meteo calls) fails.
+  it("P15: no automatic call at 5 h 59 min, one just past 6 h", async () => {
+    stub();
+    vi.setSystemTime(BUILT_MS + 6 * 3600_000 - 60_000);
+    const early = await panel({ site: site("490:ID:SNTL") });
+    await early.settle(1000);
+    expect(urls.filter((u) => u.includes(OPEN_METEO))).toEqual([]);
+    vi.resetModules(); // a new tab: nothing fetched this session yet
+    vi.setSystemTime(BUILT_MS + 6 * 3600_000 + 60_000);
+    const late = await panel({ site: site("490:ID:SNTL") });
+    await late.settle(1000);
+    expect(urls.filter((u) => u.includes(OPEN_METEO))).toHaveLength(1);
+  });
+
   // G-W23  C44, P8: the WASM engine loads only when a covered site's panel opens.
   it("C44: the engine is requested when a covered site opens", async () => {
     stub();

@@ -59,6 +59,13 @@ pub struct BuildInput {
     /// Stations that [`parse_input`] couldn't read, with the reason. They are listed in `failed`.
     #[serde(skip)]
     pub rejected: BTreeMap<String, String>,
+    /// Top-level input keys the engine doesn't read, found by [`parse_input`]. Unknown keys are still accepted, but a
+    /// renamed or misspelled key would otherwise be dropped without a trace; the CLI prints these.
+    #[serde(skip)]
+    pub ignored_keys: Vec<String>,
+    /// The same for each station (`obs.<key>` inside its observations); [`build`] lists them in `warnings`.
+    #[serde(skip)]
+    pub ignored_station_keys: BTreeMap<String, Vec<String>>,
 }
 
 /// The longest verification window accepted, in days.
@@ -71,7 +78,8 @@ const MAX_KEY_CHARS: usize = 64;
 /// Read the CLI's input file. Each station is read on its own, so one malformed station (a missing field, a
 /// wrong type) is listed in `failed` instead of failing the whole build. Before parsing, the bare `NaN` /
 /// `Infinity` tokens Python's `json` module writes become `null`, and values nested deeper than anything the
-/// engine reads are replaced by `null` (see [`sanitize_json`]).
+/// engine reads are replaced by `null` (see [`sanitize_json`]). Keys the engine doesn't read are kept in
+/// `ignored_keys` and `ignored_station_keys` (M-1).
 pub fn parse_input(raw: &str) -> Result<BuildInput, String> {
     let mut v: Value = serde_json::from_str(&sanitize_json(raw)).map_err(|e| e.to_string())?;
     let stations = match v.get_mut("stations").map(Value::take) {
@@ -79,21 +87,75 @@ pub fn parse_input(raw: &str) -> Result<BuildInput, String> {
         _ => return Err("missing field `stations`".into()),
     };
     v["stations"] = Value::Array(vec![]);
+    let ignored = unknown_keys(&v, keys_of::<BuildInput>(), "");
     let mut input: BuildInput = serde_json::from_value(v).map_err(|e| e.to_string())?;
+    input.ignored_keys = ignored;
     for (i, s) in stations.into_iter().enumerate() {
         let key = s
             .get("t")
             .and_then(Value::as_str)
             .map(|t| t.chars().take(MAX_KEY_CHARS).collect())
             .unwrap_or_else(|| format!("stations[{i}]"));
+        let mut ignored = unknown_keys(&s, keys_of::<StationInput>(), "");
+        if let Some(obs) = s.get("obs") {
+            ignored.extend(unknown_keys(obs, keys_of::<ObsInput>(), "obs."));
+        }
         match serde_json::from_value::<StationInput>(s) {
-            Ok(st) => input.stations.push(st),
+            Ok(st) => {
+                if !ignored.is_empty() {
+                    input.ignored_station_keys.insert(st.t.clone(), ignored);
+                }
+                input.stations.push(st);
+            }
             Err(e) => {
                 input.rejected.insert(key, format!("bad station input: {e}"));
             }
         }
     }
     Ok(input)
+}
+
+/// At most this many unknown keys are named per object, each cut to this many characters.
+const MAX_IGNORED_KEYS: usize = 10;
+const MAX_IGNORED_KEY_CHARS: usize = 40;
+
+/// The keys of object `v` that aren't in `known`, each prefixed with `at`.
+fn unknown_keys(v: &Value, known: &[&str], at: &str) -> Vec<String> {
+    let Some(obj) = v.as_object() else { return vec![] };
+    obj.keys()
+        .filter(|k| !known.contains(&k.as_str()))
+        .take(MAX_IGNORED_KEYS)
+        .map(|k| format!("{at}{}", k.chars().take(MAX_IGNORED_KEY_CHARS).collect::<String>()))
+        .collect()
+}
+
+/// The JSON keys `T`'s derived `Deserialize` reads (field names after renames, without skipped fields), asked of
+/// serde itself so the list can't drift from the struct.
+pub fn keys_of<T: serde::de::DeserializeOwned>() -> &'static [&'static str] {
+    use serde::de::{value::Error, Error as _, Visitor};
+    struct Fields<'a>(&'a mut &'static [&'static str]);
+    impl<'de> serde::Deserializer<'de> for Fields<'_> {
+        type Error = Error;
+        fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Error> {
+            Err(Error::custom("not a struct"))
+        }
+        fn deserialize_struct<V: Visitor<'de>>(
+            self,
+            _: &'static str,
+            fields: &'static [&'static str],
+            _: V,
+        ) -> Result<V::Value, Error> {
+            *self.0 = fields;
+            Err(Error::custom("fields only"))
+        }
+        serde::forward_to_deserialize_any! {
+            bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf option unit
+            unit_struct newtype_struct seq tuple tuple_struct map enum identifier ignored_any
+        }
+    }
+    let mut fields: &'static [&'static str] = &[];
+    let _ = T::deserialize(Fields(&mut fields));
+    fields
 }
 
 /// A SNOTEL triplet as the engine accepts it: `<digits>:<two capital letters>:SNTL`, e.g. "490:ID:SNTL". It names
@@ -200,6 +262,8 @@ pub struct Index {
     pub failed: BTreeMap<String, String>,
     /// Stations built with a caveat, with the reason. Unusable history: "history unusable, using ...: why", naming
     /// the weights the station got instead (the pooled record of every station, or the hand-set prior weights).
+    /// History without observations says so the same way, and input keys the engine doesn't read are named, all
+    /// joined with "; ".
     pub warnings: BTreeMap<String, String>,
 }
 
@@ -353,8 +417,18 @@ pub fn build(input: &BuildInput) -> Result<(Index, Vec<Detail>), String> {
     let pooled = regional.is_some_and(|r| r.values().flat_map(|m| m.values()).any(|s| s.n > 0));
     let fallback = if pooled { "the pooled record of every station" } else { "prior weights" };
     for p in &prepared {
+        let mut why = Vec::new();
         if let Some(e) = &p.history_error {
-            warnings.insert(p.input.t.clone(), format!("history unusable, using {fallback}: {e}"));
+            why.push(format!("history unusable, using {fallback}: {e}"));
+        } else if p.input.history.is_some() && p.input.obs.is_none() {
+            // Nothing to grade the history against: as good as no record (M-1).
+            why.push(format!("no observations to grade its history against, using {fallback}"));
+        }
+        if let Some(keys) = input.ignored_station_keys.get(&p.input.t) {
+            why.push(format!("ignored input keys the engine doesn't read: {}", keys.join(", ")));
+        }
+        if !why.is_empty() {
+            warnings.insert(p.input.t.clone(), why.join("; "));
         }
     }
     let mut details = Vec::new();

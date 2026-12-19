@@ -73,6 +73,15 @@ describe("openMeteoUrl", () => {
       precipitation_unit: "inch",
     });
   });
+
+  // M-6, C27: same elevation as the pipeline (pipeline/tests/test_shared_rules.py pins the same table there).
+  it("rounds a station on a half meter up, as the scheduled job does", () => {
+    const edges: Record<number, string> = { 5625: "1715", 6875: "2096", 8125: "2477", 8790: "2679", 6370: "1942" };
+    for (const [ft, m] of Object.entries(edges)) {
+      const u = new URL(openMeteoUrl({ lat: 44, lon: -115, elev: Number(ft) }, ["ecmwf_ifs025"]));
+      expect(u.searchParams.get("elevation"), `${ft} ft`).toBe(m);
+    }
+  });
 });
 
 describe("fetchOpenMeteo", () => {
