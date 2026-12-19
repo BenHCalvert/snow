@@ -191,7 +191,8 @@ class CapReachedMidForecast(unittest.TestCase):
 
 class NrcsDataEndpointDown(unittest.TestCase):
     """build_data.py when /data times out on every request: the step fails well inside the 45-minute job (F1, F2) and
-    NRCS sees a bounded number of requests (P16), because Executor.map cancels the batches not yet started."""
+    NRCS sees a bounded number of requests (P16): once a batch has failed, batches not yet started send nothing, so
+    only the (at most 4) batches already in flight use their tries."""
 
     PER_STATE = 72  # ~870 active SNTL in the 12 states, as test_budget.py
 
@@ -228,7 +229,7 @@ class NrcsDataEndpointDown(unittest.TestCase):
         with self.assertRaises(Exception), mock.patch("builtins.print"):
             bd.build(pathlib.Path(self.tmp.name), snotel_api.WESTERN_STATES)
         data = [c for c in self.calls if "/data?" in c]
-        self.assertLessEqual(len(data), 48)
+        self.assertLessEqual(len(data), 4 * 4)
         self.assertLess(self.virtual_s / 4 / 60, 45)
 
 

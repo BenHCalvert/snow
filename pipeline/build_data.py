@@ -18,6 +18,7 @@ import argparse
 import json
 import pathlib
 import sys
+import threading
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -99,9 +100,20 @@ def build(out_dir: pathlib.Path, states, now=None):
 
     batches = [[s["stationTriplet"] for s in sts[i:i + BATCH]] for i in range(0, len(sts), BATCH)]
     raw = {}
+    failed = threading.Event()
+
+    def fetch(batch):
+        # Once a batch has failed the step fails anyway; batches not yet started send nothing to a struggling NRCS.
+        if failed.is_set():
+            raise RuntimeError("skipped: an earlier NRCS batch failed")
+        try:
+            return daily(batch, ["WTEQ", "SNWD", "TMAX", "TMIN"], start, today.isoformat(), median=True)
+        except Exception:
+            failed.set()
+            raise
+
     with ThreadPoolExecutor(4) as ex:
-        for part in ex.map(lambda b: daily(b, ["WTEQ", "SNWD", "TMAX", "TMIN"], start, today.isoformat(),
-                                           median=True), batches):
+        for part in ex.map(fetch, batches):
             raw.update(part)
 
     series_dir = out_dir / "series"
