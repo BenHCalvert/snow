@@ -489,11 +489,12 @@ export default function ForecastPanel({ site, forecast, refreshTick, openTick }:
             </p>
             <p>
               Ski calls describe snow at the sensor: Powder is 4" or more with highs at or below 31°F; Dense is heavier, warmer
-              snow; Crust risk follows a warm day or rain and a refreeze. They say nothing about avalanche danger.
+              snow; Crust risk follows a warm day or rain and a refreeze. Thresholds use the unrounded values, so a day shown as 4"
+              and 31° can still read Dense. They say nothing about avalanche danger.
             </p>
             <p>
               Wind loading marks days with at least 2" of new snow that day or the day before, and a peak sustained wind of at
-              least 15 mph or gusts of at least 30 mph. It is context for reading your avalanche center's forecast, never a
+              least 15 mph or gusts of at least 30 mph, before rounding. It is context for reading your avalanche center's forecast, never a
               rating. Wind isn't graded against observations yet, because the station sits in a sheltered clearing.
             </p>
           </details>
