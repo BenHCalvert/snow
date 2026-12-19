@@ -10,25 +10,44 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use snow_engine::model::MODELS;
-use snow_engine::publish::{build, detail_file, BuildInput};
+use snow_engine::publish::{build, detail_file, parse_input};
 
 const USAGE: &str = "usage: snow-engine models | snow-engine build --input IN.json --out DIR";
 
-fn arg(args: &[String], name: &str) -> Option<String> {
-    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned()
+/// `--input` and `--out`, each exactly once and each with a value. Anything else is a usage error, so a typo or
+/// a missing value can't silently read or write the wrong path.
+fn build_args(args: &[String]) -> Result<(String, String), String> {
+    let (mut input, mut out) = (None, None);
+    let mut it = args.iter();
+    while let Some(flag) = it.next() {
+        let slot = match flag.as_str() {
+            "--input" => &mut input,
+            "--out" => &mut out,
+            _ => return Err(format!("unexpected argument {flag:?}\n{USAGE}")),
+        };
+        let value = it.next().filter(|v| !v.starts_with("--") && !v.is_empty());
+        let value = value.ok_or_else(|| format!("{flag} needs a value\n{USAGE}"))?;
+        if slot.replace(value.clone()).is_some() {
+            return Err(format!("{flag} given more than once\n{USAGE}"));
+        }
+    }
+    match (input, out) {
+        (Some(i), Some(o)) => Ok((i, o)),
+        _ => Err(USAGE.into()),
+    }
 }
 
 fn run(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        Some("models") => {
+        Some("models") if args.len() == 1 => {
             println!("{}", serde_json::to_string_pretty(MODELS).map_err(|e| e.to_string())?);
             Ok(())
         }
         Some("build") => {
-            let input = arg(args, "--input").ok_or(USAGE)?;
-            let out = PathBuf::from(arg(args, "--out").ok_or(USAGE)?);
+            let (input, out) = build_args(&args[1..])?;
+            let out = PathBuf::from(out);
             let raw = fs::read_to_string(&input).map_err(|e| format!("{input}: {e}"))?;
-            let parsed: BuildInput = serde_json::from_str(&raw).map_err(|e| format!("{input}: {e}"))?;
+            let parsed = parse_input(&raw).map_err(|e| format!("{input}: {e}"))?;
             let (index, details) = build(&parsed)?;
             let dir = out.join("forecast");
             fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
