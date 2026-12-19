@@ -3,7 +3,7 @@ import time
 import urllib.parse
 import urllib.request
 
-from guards import fetch_json
+from guards import fetch_json, finite
 
 API = "https://wcc.sc.egov.usda.gov/awdbRestApi/services/v1"
 OSRM = "https://router.project-osrm.org/table/v1/driving"
@@ -59,6 +59,9 @@ def drive_hours(origin, dests):
         chunk = dests[i:i + 90]
         coords = ";".join([f"{origin[1]:.5f},{origin[0]:.5f}"] + [f"{lon:.5f},{lat:.5f}" for lat, lon in chunk])
         d = get_json(f"{OSRM}/{coords}?sources=0&annotations=duration")
-        out += [None if s is None else s / 3600 for s in d["durations"][0][1:]]
+        row = d["durations"][0][1:]
+        if len(row) != len(chunk) or any(s is not None and not (finite(s) and s >= 0) for s in row):
+            raise ValueError(f"OSRM returned an unusable duration row: {str(row)[:200]}")  # abort before writing
+        out += [None if s is None else s / 3600 for s in row]
         time.sleep(1.5)  # the public demo server is shared; be polite
     return out

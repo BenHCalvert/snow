@@ -76,7 +76,13 @@ def drive_times(lat, lon, pts):
     return res
 
 
+def cell(v):
+    """Text from NRCS that a spreadsheet would run as a formula (=, +, -, @, tab, CR) gets a leading apostrophe."""
+    return "'" + v if isinstance(v, str) and v[:1] in ("=", "+", "-", "@", "\t", "\r") else v
+
+
 def write(rows, fields, out):
+    rows = [{k: cell(v) for k, v in r.items()} for r in rows]
     if out:
         with open(out, "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=fields)
@@ -96,7 +102,7 @@ def cmd_find(a):
 
 
 def cmd_data(a):
-    els = a.elements.split(",")
+    els = [e.strip().upper() for e in a.elements.split(",") if e.strip()]  # NRCS answers in upper case
     data = fetch(a.triplets, els, a.start, a.end, a.duration, a.median)
     rows = []
     for t, d in data.items():
