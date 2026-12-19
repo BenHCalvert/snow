@@ -159,7 +159,7 @@ fn implausible_precipitation_is_not_published_as_truth() {
     let input: BuildInput = serde_json::from_value(input).unwrap();
     let (index, _) = build(&input).unwrap();
     let f3 = index.sites.get("978:ID:SNTL").and_then(|s| s.f3);
-    assert!(f3.is_none_or(|f| f < 600.0), "published 72-hour snow forecast {f3:?} inches");
+    assert!(f3.into_iter().all(|f| f < 600.0), "published 72-hour snow forecast {f3:?} inches");
     assert!(index.failed.contains_key("978:ID:SNTL"));
     assert!(index.sites.contains_key("490:ID:SNTL"), "the other station still publishes");
 }
