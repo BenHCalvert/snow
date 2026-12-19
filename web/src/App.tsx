@@ -275,7 +275,7 @@ export default function App() {
         <footer className="muted small">
           Data: NRCS SNOTEL. Daily snapshot built {meta ? new Date(meta.built).toLocaleString() : "–"}, topped up with
           live hourly readings when you open the page or tap Refresh. Drive times assume summer roads, so check
-          closures before you go. Faded dots haven't reported in 2+ days. Forecast:{" "}
+          closures before you go. Faded dots haven't reported in more than 2 days. Forecast:{" "}
           <a href="https://open-meteo.com/" target="_blank" rel="noreferrer">Weather data by Open-Meteo.com</a>{" "}
           (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noreferrer">CC BY 4.0</a>), blended
           and verified here.
