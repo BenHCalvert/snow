@@ -6,7 +6,8 @@
 //!   Each day publishes these effective weights (`Day::w`).
 //! * A day's snow is the sum of its blended hours. The range is the weighted 20th-80th percentile of the
 //!   models' own daily totals, so it shows how much the models disagree.
-//! * Temperatures are the weighted mean of the models' daily max and min.
+//! * Temperatures are the weighted mean of the models' daily max and min, with the same weights as the snow: a
+//!   model "not used" that day doesn't move the high or low (they feed the day's call).
 //! * Wind: weighted mean of the models' daily mean and peak sustained speed and peak gust, and a prevailing
 //!   direction from a circular mean weighted by blend weight times speed. Only the models the day's snow uses
 //!   count (same weights as the snow), and the Wind loading thresholds see the values before rounding.
@@ -294,11 +295,15 @@ pub fn blend(h: &Hourly, p: &Params, ctx: &Context, now: i64, disabled: &[String
         let mut tmins = Vec::new();
         let mut winds = Vec::new();
         let mut used_w = BTreeMap::new();
+        // Same rule as the hourly blend: only the models that cover the day, unless none does (the window's ends).
+        let any_cover = (0..models.len()).any(|k| covers(k, day));
         for (k, ((id, _), md)) in models.iter().zip(&model_days).enumerate() {
             let w = p.weight(id, lead);
             let wind = model_wind[k].get(&day).copied();
             let Some(d) = md.get(&day) else { continue };
-            if let (Some(x), Some(n_)) = (d.tmax, d.tmin) {
+            // The high and low feed the day's call, so a model "not used" that day must not move them either.
+            let used = !any_cover || covers(k, day);
+            if let (true, Some(x), Some(n_)) = (used, d.tmax, d.tmin) {
                 tmaxes.push((x, w));
                 tmins.push((n_, w));
             }
