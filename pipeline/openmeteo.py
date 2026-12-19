@@ -129,7 +129,8 @@ def _retry_after(e):
 def get(url, query, budget, tries=4, backoff=5.0, timeout=120, opener=urllib.request.urlopen, sleep=time.sleep):
     """GET with retries and exponential backoff. Returns a list with one response per location, in order.
 
-    `timeout` bounds each attempt as a whole (not just each socket read). Waits never run past the budget's deadline.
+    `timeout` bounds each attempt as a whole in wall-clock time (status line, headers and body), and no attempt runs
+    past the budget's deadline. Waits never run past it either.
     A daily or hourly limit, the run's call cap and the deadline raise at once with `stop` set."""
     full = f"{url}?{urllib.parse.urlencode(query)}"
     weight = query_weight(query)

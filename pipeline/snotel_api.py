@@ -1,5 +1,6 @@
 """Thin client for the NRCS AWDB REST API and the OSRM routing table (standard library only)."""
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -13,8 +14,9 @@ WESTERN_STATES = ["WA", "OR", "ID", "MT", "WY", "CA", "NV", "UT", "CO", "AZ", "N
 
 
 def get_json(url, timeout=120, tries=4, seconds=None):
-    """GET and parse JSON, retrying. Each try must finish within `timeout` seconds as a whole (not just per socket
-    read); `seconds`, if given, bounds all tries together. Non-finite numbers in the body read as None."""
+    """GET and parse JSON, retrying. Each try must finish within `timeout` seconds of wall-clock time as a whole (not
+    just per socket read); `seconds`, if given, bounds all tries together. A 4xx answer other than 429 is not retried
+    (asking again won't change it). Non-finite numbers in the body read as None."""
     end = None if seconds is None else time.monotonic() + seconds
     for i in range(tries):
         left = timeout if end is None else min(timeout, end - time.monotonic())
@@ -22,9 +24,10 @@ def get_json(url, timeout=120, tries=4, seconds=None):
             if left <= 0:
                 raise TimeoutError(f"no answer within {seconds:.0f} s")
             return fetch_json(urllib.request.urlopen, urllib.request.Request(url, headers=UA), left)
-        except Exception:
+        except Exception as e:
             pause = 3 * (i + 1)
-            if i == tries - 1 or (end is not None and time.monotonic() + pause >= end):
+            client_error = isinstance(e, urllib.error.HTTPError) and 400 <= e.code < 500 and e.code != 429
+            if client_error or i == tries - 1 or (end is not None and time.monotonic() + pause >= end):
                 raise
             time.sleep(pause)
 

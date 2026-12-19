@@ -1,10 +1,12 @@
 """Small defenses shared by the pipeline's upstream clients (standard library only).
 
 Upstream responses are untrusted: numbers may be out of range, text may be huge or carry log commands, and a server
-may send a response one byte at a time. These helpers keep that out of the published JSON and the Actions log.
+may send a response (its status line and headers included) one byte at a time. These helpers keep that out of the
+published JSON and the Actions log, and keep every request inside a wall-clock deadline.
 """
 import json
 import math
+import threading
 import time
 
 TEXT_LIMIT = 200  # characters of upstream error text we pass on (specs T11)
@@ -71,6 +73,26 @@ def read_body(response, seconds, clock=time.monotonic):
 
 
 def fetch_json(opener, request, seconds):
-    """Open `request` and parse its JSON body, all within `seconds` (each socket read is bounded the same way)."""
-    with opener(request, timeout=seconds) as r:
-        return loads(read_body(r, seconds))
+    """Open `request` and parse its JSON body, all within `seconds` of wall-clock time.
+
+    A socket timeout only bounds each read, and urlopen reads the status line and headers line by line with no overall
+    clock, so a server that trickles them (or a resolver that hangs) could hold the request past any deadline. The
+    request runs in a daemon thread instead, and the caller stops waiting at the deadline. The abandoned thread ends
+    when its socket times out or the server stops; it can't keep the process alive."""
+    done = {}
+
+    def work():
+        try:
+            with opener(request, timeout=seconds) as r:
+                done["body"] = read_body(r, seconds)
+        except BaseException as e:  # handed to the caller below
+            done["error"] = e
+
+    worker = threading.Thread(target=work, name="fetch_json", daemon=True)
+    worker.start()
+    worker.join(max(0.0, seconds))
+    if worker.is_alive():
+        raise TimeoutError(f"no complete response within {seconds:.0f} s")
+    if "error" in done:
+        raise done["error"]
+    return loads(done["body"])
