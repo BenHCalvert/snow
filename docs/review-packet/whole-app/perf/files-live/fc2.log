@@ -1,0 +1,12 @@
+open-meteo: forecasts for 87 of 87 stations
+open-meteo: verification history for 87 of 87 stations (~2197 calls this run, ~2197 today)
+forecast: 87 stations, 0 failed; blend vs best model: MAE 0.245" vs Some("ecmwf_aifs025_single") Some(0.235) over 3375 station-days
+  tuning default                      next-day MAE 0.245" over 3375 station-days
+  tuning v0.1: per-station, bias-corrected, power 2 next-day MAE 0.258" over 3375 station-days
+  tuning no pooling                   next-day MAE 0.250" over 3375 station-days
+  tuning with bias correction         next-day MAE 0.250" over 3375 station-days
+  tuning power 8                      next-day MAE 0.249" over 3375 station-days
+  tuning power 2                      next-day MAE 0.253" over 3375 station-days
+  tuning hand-set priors only         next-day MAE 0.255" over 3375 station-days
+  tuning pick best model so far (station) next-day MAE 0.168" over 3348 station-days
+  tuning pick best model so far (region) next-day MAE 0.155" over 3316 station-days

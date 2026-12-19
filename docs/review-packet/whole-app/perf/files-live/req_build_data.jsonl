@@ -1,0 +1,50 @@
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/stations", "qlen": 139, "start": 0.019, "timeout": 120, "end": 0.826, "status": 200, "hdr": {}, "ttfb": 0.806, "bytes": 35145}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/stations", "qlen": 139, "start": 0.827, "timeout": 120, "end": 1.53, "status": 200, "hdr": {}, "ttfb": 0.703, "bytes": 36492}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/stations", "qlen": 139, "start": 1.532, "timeout": 120, "end": 2.11, "status": 200, "hdr": {}, "ttfb": 0.56, "bytes": 38720}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/stations", "qlen": 139, "start": 2.112, "timeout": 120, "end": 2.624, "status": 200, "hdr": {}, "ttfb": 0.489, "bytes": 42458}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/stations", "qlen": 139, "start": 2.626, "timeout": 120, "end": 3.259, "status": 200, "hdr": {}, "ttfb": 0.616, "bytes": 39210}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/stations", "qlen": 139, "start": 3.261, "timeout": 120, "end": 3.642, "status": 200, "hdr": {}, "ttfb": 0.381, "bytes": 15912}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/stations", "qlen": 139, "start": 3.643, "timeout": 120, "end": 4.06, "status": 200, "hdr": {}, "ttfb": 0.399, "bytes": 26310}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/stations", "qlen": 139, "start": 4.061, "timeout": 120, "end": 4.887, "status": 200, "hdr": {}, "ttfb": 0.808, "bytes": 62420}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/stations", "qlen": 139, "start": 4.888, "timeout": 120, "end": 5.991, "status": 200, "hdr": {}, "ttfb": 1.085, "bytes": 50878}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/stations", "qlen": 139, "start": 5.992, "timeout": 120, "end": 6.441, "status": 200, "hdr": {}, "ttfb": 0.449, "bytes": 10041}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/stations", "qlen": 139, "start": 6.442, "timeout": 120, "end": 6.613, "error": "HTTPError: HTTP Error 500: Internal Server Error", "status": 500, "hdr": {}}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/stations", "qlen": 139, "start": 9.614, "timeout": 120, "end": 9.925, "status": 200, "hdr": {}, "ttfb": 0.311, "bytes": 12618}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/stations", "qlen": 139, "start": 9.926, "timeout": 120, "end": 10.165, "status": 200, "hdr": {}, "ttfb": 0.239, "bytes": 922}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 588, "start": 10.167, "timeout": 120, "end": 10.339, "error": "HTTPError: HTTP Error 500: Internal Server Error", "status": 500, "hdr": {}}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 588, "start": 10.168, "timeout": 120, "end": 29.077, "status": 200, "hdr": {}, "ttfb": 18.739, "bytes": 1584527}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 583, "start": 10.17, "timeout": 120, "end": 32.966, "status": 200, "hdr": {}, "ttfb": 22.653, "bytes": 1669262}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 586, "start": 10.169, "timeout": 120, "end": 33.586, "status": 200, "hdr": {}, "ttfb": 23.286, "bytes": 1638212}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 588, "start": 13.342, "timeout": 120, "end": 34.213, "status": 200, "hdr": {}, "ttfb": 20.709, "bytes": 1638684}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 582, "start": 34.248, "timeout": 120, "end": 54.876, "status": 200, "hdr": {}, "ttfb": 20.429, "bytes": 1655533}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 584, "start": 29.114, "timeout": 120, "end": 55.154, "status": 200, "hdr": {}, "ttfb": 25.776, "bytes": 1666035}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 581, "start": 33.0, "timeout": 120, "end": 56.964, "status": 200, "hdr": {}, "ttfb": 23.74, "bytes": 1671626}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 584, "start": 33.633, "timeout": 120, "end": 57.453, "status": 200, "hdr": {}, "ttfb": 23.446, "bytes": 1658494}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 587, "start": 54.907, "timeout": 120, "end": 77.119, "status": 200, "hdr": {}, "ttfb": 22.048, "bytes": 1556705}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 583, "start": 56.999, "timeout": 120, "end": 79.242, "status": 200, "hdr": {}, "ttfb": 21.949, "bytes": 1666715}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 580, "start": 55.188, "timeout": 120, "end": 82.639, "status": 200, "hdr": {}, "ttfb": 27.23, "bytes": 1677497}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 583, "start": 57.485, "timeout": 120, "end": 83.11, "status": 200, "hdr": {}, "ttfb": 25.327, "bytes": 1660904}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 582, "start": 77.15, "timeout": 120, "end": 101.127, "status": 200, "hdr": {}, "ttfb": 23.736, "bytes": 1657602}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 583, "start": 79.274, "timeout": 120, "end": 102.355, "status": 200, "hdr": {}, "ttfb": 22.862, "bytes": 1654555}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 584, "start": 83.143, "timeout": 120, "end": 106.574, "status": 200, "hdr": {}, "ttfb": 23.232, "bytes": 1648824}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 585, "start": 82.676, "timeout": 120, "end": 111.089, "status": 200, "hdr": {}, "ttfb": 28.126, "bytes": 1643929}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 584, "start": 101.163, "timeout": 120, "end": 130.103, "status": 200, "hdr": {}, "ttfb": 28.673, "bytes": 1540353}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 585, "start": 102.408, "timeout": 120, "end": 130.993, "status": 200, "hdr": {}, "ttfb": 28.339, "bytes": 1681518}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 584, "start": 106.613, "timeout": 120, "end": 134.359, "status": 200, "hdr": {}, "ttfb": 27.473, "bytes": 1669688}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 591, "start": 111.127, "timeout": 120, "end": 138.824, "status": 200, "hdr": {}, "ttfb": 27.299, "bytes": 1562981}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 598, "start": 130.14, "timeout": 120, "end": 148.094, "status": 200, "hdr": {}, "ttfb": 17.787, "bytes": 1470407}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 591, "start": 131.033, "timeout": 120, "end": 153.381, "status": 200, "hdr": {}, "ttfb": 22.106, "bytes": 1619351}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 587, "start": 134.397, "timeout": 120, "end": 155.622, "status": 200, "hdr": {}, "ttfb": 21.036, "bytes": 1629851}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 593, "start": 138.865, "timeout": 120, "end": 162.395, "status": 200, "hdr": {}, "ttfb": 23.173, "bytes": 1648508}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 589, "start": 148.128, "timeout": 120, "end": 168.624, "status": 200, "hdr": {}, "ttfb": 20.328, "bytes": 1643581}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 591, "start": 153.415, "timeout": 120, "end": 172.834, "status": 200, "hdr": {}, "ttfb": 19.217, "bytes": 1576438}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 592, "start": 155.663, "timeout": 120, "end": 179.578, "status": 200, "hdr": {}, "ttfb": 23.706, "bytes": 1650601}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 586, "start": 162.437, "timeout": 120, "end": 185.019, "status": 200, "hdr": {}, "ttfb": 22.366, "bytes": 1673763}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 589, "start": 168.689, "timeout": 120, "end": 189.069, "status": 200, "hdr": {}, "ttfb": 20.224, "bytes": 1654670}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 585, "start": 172.869, "timeout": 120, "end": 198.111, "status": 200, "hdr": {}, "ttfb": 25.025, "bytes": 1676867}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 592, "start": 185.056, "timeout": 120, "end": 204.859, "status": 200, "hdr": {}, "ttfb": 19.622, "bytes": 1661143}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 586, "start": 179.617, "timeout": 120, "end": 205.095, "status": 200, "hdr": {}, "ttfb": 25.047, "bytes": 1657360}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 426, "start": 198.149, "timeout": 120, "end": 211.227, "status": 200, "hdr": {}, "ttfb": 12.904, "bytes": 1057842}
+{"host": "wcc.sc.egov.usda.gov", "path": "/awdbRestApi/services/v1/data", "qlen": 586, "start": 189.106, "timeout": 120, "end": 218.498, "status": 200, "hdr": {}, "ttfb": 28.974, "bytes": 1675166}
+{"exit": true, "self_maxrss_mb": 308, "wall": 220.358}
+{"exit": true, "self_maxrss_mb": 19, "wall": 220.434}

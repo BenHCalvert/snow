@@ -1,0 +1,10 @@
+
+ RUN  v2.1.9 /workspace/snow/.claude/worktrees/agent-a2b61cec1720aebd5/web
+
+ ✓ src/budgets.gates.node.test.ts (4 tests) 62ms
+
+ Test Files  1 passed (1)
+      Tests  4 passed (4)
+   Start at  09:29:51
+   Duration  259ms (transform 24ms, setup 0ms, collect 19ms, tests 62ms, environment 0ms, prepare 38ms)
+

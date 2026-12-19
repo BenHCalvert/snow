@@ -1,0 +1,58 @@
+...........
+== 8 cron + 40 push runs
+   calls/day                                                  7765
+   runs that fell back to last-good                           31
+.
+== cache lost before every run
+   calls/day                                                  2784
+   limit                                                      10000
+.
+== 8 cron runs, cache lost twice
+   calls/day                                                  4633
+.
+== normal day: 8 cron runs, cache kept
+   forecast calls                                             2784
+   history calls                                              1849
+   total calls/day                                            4633
+.
+== one history batch always 502
+   calls spent on failed attempts/day                         850
+.
+== Previous Runs API down all day
+   history requests per day                                   16
+   attempted calls/day                                        4485
+.......
+== 8 cron runs, cache lost before runs 2, 4, 6
+   calls/day                                                  4633
+   limit                                                      10000
+.
+== 8 cron runs, cache lost 3 times
+   calls/day                                                  4633
+   limit                                                      10000
+.
+== cache save failing all day (restore returns yesterday's cache)
+   calls/day                                                  4633
+   limit                                                      10000
+.
+== cache service down all day, 8 cron + 1 push
+   calls/day                                                  3132
+   limit                                                      10000
+.
+== cache never restored, 8 cron + 5 push or manual runs
+   calls/day                                                  4524
+   limit                                                      10000
+.
+== 8 cron + 30 push runs, cache lost once
+   calls/day                                                  9505
+   limit                                                      10000
+............................................................................................................../usr/local/lib/python3.13/unittest/case.py:686: ResourceWarning: unclosed file <_io.TextIOWrapper name=5 encoding='utf-8'>
+  function, args, kwargs = self._cleanups.pop()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+/usr/local/lib/python3.13/unittest/case.py:686: ResourceWarning: unclosed file <_io.TextIOWrapper name=13 encoding='utf-8'>
+  function, args, kwargs = self._cleanups.pop()
+ResourceWarning: Enable tracemalloc to get the object allocation traceback
+..........................................................
+----------------------------------------------------------------------
+Ran 196 tests in 24.334s
+
+OK

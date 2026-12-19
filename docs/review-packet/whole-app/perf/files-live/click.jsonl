@@ -1,0 +1,5 @@
+{"run":1,"seriesMs":703,"fcDaysMs":703,"p7":703,"reqs":["/data/forecast/490_ID.json","/engine/snow_engine.js","/data/series/490_ID.json","/engine/snow_engine_bg.wasm"]}
+{"run":2,"seriesMs":722,"fcDaysMs":722,"p7":722,"reqs":["/data/forecast/490_ID.json","/engine/snow_engine.js","/data/series/490_ID.json","/engine/snow_engine_bg.wasm"]}
+{"run":3,"seriesMs":804,"fcDaysMs":805,"p7":805,"reqs":["/data/forecast/490_ID.json","/engine/snow_engine.js","/data/series/490_ID.json","/engine/snow_engine_bg.wasm"]}
+{"run":4,"seriesMs":394,"fcDaysMs":419,"p7":419,"reqs":["/data/forecast/490_ID.json","/engine/snow_engine.js","/data/series/490_ID.json","/engine/snow_engine_bg.wasm"]}
+{"run":5,"seriesMs":492,"fcDaysMs":524,"p7":524,"reqs":["/data/forecast/490_ID.json","/engine/snow_engine.js","/data/series/490_ID.json","/engine/snow_engine_bg.wasm"]}

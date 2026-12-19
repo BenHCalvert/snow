@@ -1,0 +1,63 @@
+
+> snow-within-reach@0.1.0 test
+> vitest run
+
+
+ RUN  v2.1.9 /workspace/snow/.claude/worktrees/agent-a2b61cec1720aebd5/web
+
+ ✓ src/live.test.ts (31 tests) 22ms
+stderr | src/app.gates.test.tsx > Static data failures (F30, F31, F33) > F30: a missing stations.json shows the error screen
+Couldn't load the snapshot. Error: ./data/stations.json: HTTP 404
+    at /workspace/snow/.claude/worktrees/agent-a2b61cec1720aebd5/web/src/data.ts:23:113
+    at processTicksAndRejections (node:internal/process/task_queues:103:5)
+    at async Promise.all (index 0)
+
+stderr | src/app.gates.test.tsx > Static data failures (F30, F31, F33) > F33: a hung snapshot request ends in an error or the data, not an endless loading screen
+Couldn't load the snapshot. Error: ./data/stations.json timed out
+    at /workspace/snow/.claude/worktrees/agent-a2b61cec1720aebd5/web/src/data.ts:20:14
+    at callTimer (file:///workspace/snow/web/node_modules/vitest/dist/chunks/vi.DgezovHB.js:2300:25)
+    at doTickInner (file:///workspace/snow/web/node_modules/vitest/dist/chunks/vi.DgezovHB.js:2886:30)
+    at doTick (file:///workspace/snow/web/node_modules/vitest/dist/chunks/vi.DgezovHB.js:2967:21)
+    at Immediate.<anonymous> (file:///workspace/snow/web/node_modules/vitest/dist/chunks/vi.DgezovHB.js:2987:30)
+    at processImmediate (node:internal/timers:484:21)
+
+stderr | src/app.gates.test.tsx > Static data failures (F30, F31, F33) > T12: a stations.json that isn't a list shows the error screen
+Couldn't load the snapshot. Error: snapshot has the wrong shape
+    at Module.checkSnapshot (/workspace/snow/.claude/worktrees/agent-a2b61cec1720aebd5/web/src/data.ts:52:79)
+    at /workspace/snow/.claude/worktrees/agent-a2b61cec1720aebd5/web/src/App.tsx:124:22
+    at processTicksAndRejections (node:internal/process/task_queues:103:5)
+
+ ✓ src/app.gates.test.tsx (18 tests) 588ms
+   ✓ URL parameters (T1-T4) > T3: an unknown metric falls back to depth in the page and the URL 386ms
+ ✓ src/panel.races.test.tsx (9 tests) 471ms
+   ✓ Switching stations mid-load (CC-1, T4) > drops the first station's forecast when it arrives after the second one is open 315ms
+ ✓ src/panel.gates.test.tsx (13 tests) 690ms
+   ✓ Coverage messages (F10, C43, F31) > F10: a failed Idaho station is told its forecast is unavailable 489ms
+ ✓ src/app.loop2.test.tsx (9 tests) 230ms
+ ✓ src/forecast.test.ts (20 tests) 18ms
+ ✓ src/panel.loop2.test.tsx (7 tests) 286ms
+ ✓ src/app.test.tsx (6 tests) 135ms
+ ✓ src/spec_audit_loop2.panel.test.tsx (10 tests) 332ms
+ ✓ src/hostile.test.ts (14 tests) 36ms
+ ✓ src/spec_audit.test.ts (12 tests) 5ms
+ ✓ src/upstream.loop2.test.tsx (4 tests) 413ms
+ ✓ src/app.upstream.test.tsx (2 tests) 101ms
+ ✓ src/hostile.loop2.test.ts (6 tests) 9ms
+ ✓ src/confused-client.node.test.ts (5 tests) 37ms
+ ✓ src/spec_audit_loop2.app.test.tsx (4 tests) 97ms
+ ✓ src/thresholds.loop2.test.ts (5 tests) 9ms
+ ↓ src/budgets.gates.node.test.ts (4 tests | 4 skipped)
+ ✓ src/engine.node.test.ts (3 tests) 27ms
+ ✓ src/live.gates.test.ts (5 tests) 27ms
+ ✓ src/hostile.loop2.engine.node.test.ts (2 tests) 28ms
+ ✓ src/upstream.counting.test.ts (4 tests) 56ms
+ ✓ src/confused-client.loop2.node.test.ts (2 tests) 3ms
+ ✓ src/spec_audit_loop2.test.ts (3 tests) 3ms
+ ✓ src/hostile.engine.node.test.ts (3 tests) 2075ms
+   ✓ WASM engine with a hostile Open-Meteo response > keeps re-blending after the engine has rejected hostile responses 2041ms
+
+ Test Files  24 passed | 1 skipped (25)
+      Tests  197 passed | 4 skipped (201)
+   Start at  09:29:37
+   Duration  4.72s (transform 813ms, setup 0ms, collect 1.09s, tests 5.70s, environment 5ms, prepare 1.34s)
+

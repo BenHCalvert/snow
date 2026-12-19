@@ -1,0 +1,242 @@
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling serde_core v1.0.230
+   Compiling zmij v1.0.23
+   Compiling serde v1.0.230
+   Compiling serde_json v1.0.157
+   Compiling itoa v1.0.19
+   Compiling memchr v2.8.4
+   Compiling syn v3.0.10
+   Compiling serde_derive v1.0.230
+   Compiling snow-engine v0.1.0 (/workspace/snow/.claude/worktrees/agent-a2b61cec1720aebd5/engine)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 10.41s
+     Running unittests src/lib.rs (target/debug/deps/snow_engine-aadddb80407f484e)
+
+running 73 tests
+test blend::tests::a_model_with_no_temperature_is_out_of_range ... ok
+test blend::tests::bias_correction_and_temperature_offset_apply ... ok
+test blend::tests::a_model_missing_for_a_day_gets_no_weight_that_day ... ok
+test blend::tests::next72_starts_at_the_next_hour ... ok
+test blend::tests::identical_models_blend_to_themselves ... ok
+test blend::tests::short_models_drop_out_instead_of_counting_as_zero ... ok
+test blend::tests::weighted_percentiles_interpolate ... ok
+test blend::tests::disabled_models_are_left_out ... ok
+test blend::tests::snowy_windy_days_get_the_wind_loading_tag ... ok
+test calls::tests::calls_serialize_as_plain_words ... ok
+test calls::tests::galena_summit_storm_reads_as_powder ... ok
+test calls::tests::inline_thresholds_hold_at_their_edges ... ok
+test blend::tests::the_range_reflects_model_disagreement ... ok
+test calls::tests::out_of_range_days_get_no_call ... ok
+test calls::tests::recent_snow_at_the_sensor_counts_for_stayed_cold ... ok
+test calls::tests::warm_day_then_refreeze_is_crust_risk ... ok
+test calls::tests::warm_snow_is_dense_and_rain_wins ... ok
+test calls::tests::wind_loading_needs_new_snow_and_strong_wind ... ok
+test daily::tests::adjustments_scale_precip_and_shift_temperature ... ok
+test daily::tests::circular_mean_wraps_around_north ... ok
+test daily::tests::daily_wind_takes_mean_max_gust_and_speed_weighted_direction ... ok
+test daily::tests::missing_hours_make_the_day_out_of_range_not_dry ... ok
+test daily::tests::short_or_missing_wind_is_out_of_range ... ok
+test daily::tests::sums_precip_by_local_day_with_midnight_convention ... ok
+test daily::tests::snow_and_rain_follow_hourly_temperature ... ok
+test eval::tests::blend_beats_two_models_with_opposite_errors ... ok
+test eval::tests::dry_spells_have_nothing_to_grade ... ok
+test eval::tests::low_coverage_models_cannot_be_best ... ok
+test hourly::tests::an_answer_for_another_place_is_a_failed_response ... ok
+test hourly::tests::api_errors_are_reported ... ok
+test hourly::tests::gfs_is_dropped_only_on_days_it_copies_hrrr ... ok
+test hourly::tests::local_time_responses_are_shifted_to_utc ... ok
+test hourly::tests::long_error_reasons_are_cut ... ok
+test hourly::tests::model_ids_with_underscores_are_not_confused ... ok
+test hourly::tests::parses_suffixed_keys_and_keeps_nulls ... ok
+test blend::tests::wind_blends_per_day_and_wraps_direction ... ok
+test hourly::tests::temperature_over_an_hour_averages_its_ends ... ok
+test hourly::tests::the_place_check_is_optional_and_like_the_pipeline_s ... ok
+test hourly::tests::time_axis_must_increase_by_whole_hours_within_the_limit ... ok
+test input::tests::deep_nesting_is_cut_off ... ok
+test input::tests::unterminated_input_does_not_panic ... ok
+test input::tests::non_finite_tokens_become_null ... ok
+test input::tests::valid_json_is_unchanged ... ok
+test model::tests::ids_are_unique ... ok
+test model::tests::short_range_models_lead_early_and_ecmwf_leads_later ... ok
+test model::tests::unknown_models_get_no_weight ... ok
+test obs::tests::precip_is_the_next_mornings_reading_minus_this_mornings ... ok
+test obs::tests::temperatures_pass_through ... ok
+test obs::tests::water_year_reset_and_bad_jumps_are_skipped ... ok
+test slr::tests::galena_summit_gfs_storm_is_not_inflated ... ok
+test slr::tests::negative_precip_is_treated_as_none ... ok
+test slr::tests::ratio_rises_as_it_gets_colder_and_is_capped ... ok
+test time::tests::civil_round_trip ... ok
+test time::tests::local_days_use_standard_time ... ok
+test eval::tests::walk_forward_learns_only_from_the_past ... ok
+test slr::tests::rain_snow_split ... ok
+test time::tests::parses_open_meteo_and_nrcs_stamps ... ok
+test time::tests::weekday_of_known_dates ... ok
+test verify::tests::bias_needs_real_observed_precip ... ok
+test verify::tests::missing_values_are_not_graded ... ok
+test verify::tests::grades_only_wet_days ... ok
+test verify::tests::respects_the_window ... ok
+test weights::tests::a_lone_graded_model_has_nothing_to_beat ... ok
+test weights::tests::a_model_without_a_record_at_a_lead_borrows_its_nearest_one ... ok
+test weights::tests::bias_factor_corrects_half_at_most_and_is_capped ... ok
+test weights::tests::bias_correction_is_optional_and_off_by_default ... ok
+test weights::tests::leads_without_their_own_record_borrow_the_nearest ... ok
+test weights::tests::lookups_clamp_lead_and_default_safely ... ok
+test weights::tests::lower_error_earns_weight_and_a_big_sample_moves_further_from_the_prior ... ok
+test weights::tests::no_history_means_normalized_priors ... ok
+test weights::tests::temperature_offset_is_shrunk_and_capped ... ok
+test weights::tests::ungraded_models_keep_their_prior_share ... ok
+test weights::tests::stations_shrink_toward_the_regional_record_when_pooled ... ok
+
+test result: ok. 73 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+     Running unittests src/main.rs (target/debug/deps/snow_engine-69bbead94e8bed52)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/cli.rs (target/debug/deps/cli-fdc9b1f6f7726248)
+
+running 3 tests
+test models_prints_the_table ... ok
+test bad_usage_fails_cleanly ... ok
+test build_writes_index_and_details ... ok
+
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.18s
+
+     Running tests/confused_client.rs (target/debug/deps/confused_client-801f79afffd92212)
+
+running 13 tests
+test blend_with_empty_params_and_empty_hourly ... ok
+test blend_with_unknown_and_repeated_disabled_ids ... ok
+test blend_with_now_out_of_range ... ok
+test blend_with_every_model_disabled_does_not_panic ... ok
+test cli_flag_without_value_is_a_usage_error ... ok
+test cli_partial_and_truncated_input_fail_with_exit_1 ... ok
+test cli_one_station_with_out_of_order_times_fails_only_that_station ... ok
+test cli_zero_stations_is_a_failure_and_writes_nothing ... ok
+test from_open_meteo_partial_and_out_of_order ... ok
+test from_open_meteo_times_out_of_order_returns_err_not_panic ... ok
+test cli_flags_in_any_order_but_never_repeated_or_unknown ... ok
+test cli_station_missing_required_field_fails_only_that_station ... ok
+test cli_duplicate_station_is_consistent_between_index_and_detail ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.48s
+
+     Running tests/contract_maintainer.rs (target/debug/deps/contract_maintainer-c952f1f3910b825b)
+
+running 2 tests
+test next72_needs_65_of_72_hours_like_the_web_ranking ... ok
+test index_hourly_series_is_the_blend_series ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.09s
+
+     Running tests/galena.rs (target/debug/deps/galena-1b84be44bf07361a)
+
+running 8 tests
+test gfs_storm_total_is_not_inflated ... ok
+test leaderboard_finds_the_wet_and_dry_models ... ok
+test index_summarizes_skill_and_reports_failures ... ok
+test published_detail_reblends_to_the_same_answer ... ok
+test write_web_fixtures ... ok
+test unusable_history_falls_back_to_priors ... ok
+test turning_off_the_wet_models_lowers_the_storm ... ok
+test web_fixtures_match_engine_output ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+
+     Running tests/hostile_input.rs (target/debug/deps/hostile_input-93afa5313e6f2b86)
+
+running 11 tests
+test detail_file_names_stay_inside_the_forecast_dir ... ok
+test implausible_precipitation_is_not_published_as_truth ... ok
+test impossible_hourly_values_are_missing_for_that_hour ... ok
+test cli_survives_one_hostile_station ... ok
+test cli_survives_a_non_finite_number_in_one_station ... ok
+test reversed_time_axis_is_an_error_not_a_panic ... ok
+test time_axis_allocation_is_bounded ... ok
+test cli_survives_deep_nesting_in_one_station ... ok
+test invalid_triplets_fail_only_that_station ... ok
+test upstream_error_text_is_bounded ... ok
+test one_hostile_station_does_not_abort_the_build ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.27s
+
+     Running tests/maintainer_loop2.rs (target/debug/deps/maintainer_loop2-e9c85ad10001cd02)
+
+running 10 tests
+test a_misspelled_station_key_is_named_in_the_warnings ... ok
+test input_keys_are_the_struct_fields ... ok
+test observed_temperatures_beyond_us_records_are_missing ... ok
+test history_without_observations_is_a_warning_not_silence ... ok
+test a_misspelled_observation_key_is_named_in_the_warnings ... ok
+test triplet_ids_are_1_to_10_ascii_digits ... ok
+test unknown_top_level_keys_are_kept_for_the_cli_to_print ... ok
+test the_pipelines_keys_raise_no_warning ... ok
+test a_forecast_longer_than_18_days_fails_the_station ... ok
+test window_days_is_bounded_at_a_year ... ok
+
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.47s
+
+     Running tests/perf_bench.rs (target/debug/deps/perf_bench-f0eca1c0fd9af5f3)
+
+running 2 tests
+test bench_browser_paths ... ignored
+test bench_build ... ignored
+
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+     Running tests/review_gates.rs (target/debug/deps/review_gates-03017c55f72bd922)
+
+running 9 tests
+test gate_c1_c2_snow_ratio_and_split ... ok
+test gate_c13_bias_correction_off_by_default ... ok
+test gate_c3_c12_models_and_priors ... ok
+test gate_t5_detail_file_names_cannot_traverse ... ok
+test gate_f19_all_null_model_is_excluded ... ok
+test gate_t9_out_of_order_time_axis_fails_cleanly ... ok
+test gate_t9_time_axis_length_is_bounded ... ok
+test gate_t18_one_hostile_station_cannot_abort_the_build ... ok
+test gate_t5_cli_writes_only_inside_out_dir ... ok
+
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.25s
+
+     Running tests/spec_audit.rs (target/debug/deps/spec_audit-c7815ff3db65d1e4)
+
+running 13 tests
+test c18_powder_boundaries_on_the_unrounded_values ... ok
+test c18_powder_needs_4_inches_that_day ... ok
+test c1_all_rain_above_35f ... ok
+test c1_ratio_is_8_near_freezing_and_caps_at_13_when_cold ... ok
+test c20_circular_mean_350_and_10_is_north ... ok
+test c12_priors_favor_short_range_us_models_days_0_1_and_ecmwf_aifs_from_day_3 ... ok
+test c22_wind_loading_snow_and_wind_thresholds_inclusive ... ok
+test c15_f18_model_that_does_not_cover_a_day_gets_no_weight_and_others_renormalize ... ok
+test c21_wind_blends_only_models_the_snow_uses ... ok
+test c14_blend_is_weighted_mean_and_range_is_weighted_20_80 ... ok
+test c25_walk_forward_point_for_a_day_ignores_that_day_and_later ... ok
+test c22_wind_threshold_is_applied_before_rounding ... ok
+test c6_window_is_the_60_local_days_before_today ... ok
+
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+     Running tests/spec_audit_loop2.rs (target/debug/deps/spec_audit_loop2-7ac04cfb2cd9e202)
+
+running 7 tests
+test c15_a_day_nobody_covers_still_has_a_high_and_low ... ok
+test c15_a_day_s_low_comes_only_from_models_used_that_day ... ok
+test c15_c18_a_day_s_high_comes_only_from_models_used_that_day ... ok
+test c18_the_call_ignores_models_not_used_that_day ... ok
+test c11_with_no_record_anywhere_the_warning_names_the_prior_weights ... ok
+test c11_a_station_without_its_own_record_leans_on_the_regional_record_not_the_priors ... ok
+test c11_the_published_warning_names_the_weights_actually_used ... ok
+
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+
+   Doc-tests snow_engine
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

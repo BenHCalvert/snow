@@ -1,0 +1,19 @@
+
+> snow-within-reach@0.1.0 build
+> tsc -b && vite build
+
+vite v5.4.11 building for production...
+transforming...
+✓ 639 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                       1.19 kB │ gzip:   0.60 kB
+dist/assets/index-B-fPE0r3.css       71.31 kB │ gzip:  10.83 kB
+dist/assets/SiteDetail-Si1TkX9e.js  438.97 kB │ gzip: 119.41 kB
+dist/assets/index-ZU49g3ec.js       974.84 kB │ gzip: 275.42 kB
+
+(!) Some chunks are larger than 500 kB after minification. Consider:
+- Using dynamic import() to code-split the application
+- Use build.rollupOptions.output.manualChunks to improve chunking: https://rollupjs.org/configuration-options/#output-manualchunks
+- Adjust chunk size limit for this warning via build.chunkSizeWarningLimit.
+✓ built in 5.75s

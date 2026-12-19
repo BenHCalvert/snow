@@ -1,0 +1,5 @@
+open-meteo: no call ledger this run can trust, so today's spend is unknown; sending only the forecast (at most 1200 calls) and no history today
+open-meteo: forecasts for 87 of 87 stations
+open-meteo: no history fetch for 87 stations this run (failed 2x today, or today's spend is unknown)
+open-meteo: verification history for 0 of 87 stations (~348 calls this run, ~6608 today)
+forecast: 87 stations, 0 failed; blend vs best model: not enough history

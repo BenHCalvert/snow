@@ -30,9 +30,9 @@
 | 7 Report (loop 1) | loop-1 packet pushed (fe355d2); merged report written at the end |
 | 8 Fix (loop 1) | engine, web, pipeline merged into session branch at 932e53f (all suites green: engine 128, pipeline 96, web 143 + 3 skipped); docs merged; orchestrator fixed panel rain help text. Loop-2 pinned SHA 0e1bc12 (engine 128, pipeline 110, web 143 + 3 skipped) |
 | 9 Re-review (loop 2, pinned 0e1bc12) | done except future maintainer; all loop-2 repros re-run and reproduce (see crosscheck-loop2.md) |
-| 10 Fix (loop 2) | done: engine, web, pipeline, docs, contracts merged; orchestrator help-text commit. Final code SHA 30beae6 (engine 149, pipeline 190, web 200 + 1 CI-only skip). Loop-2 repros re-verified (crosscheck-loop2.md) |
-| 11 Live performance (Phase 5) | running alone on 30beae6 |
-| 12 Merged report | pending |
+| 10 Fix (loop 2) | done: engine, web, pipeline, docs, contracts merged; orchestrator help-text commit. Final code SHA 30beae6 (engine 149, pipeline 196 after the docs gates, web 200 + 1 CI-only skip). Loop-2 repros re-verified (crosscheck-loop2.md) |
+| 11 Live performance (Phase 5) | done (perf/live.md): pipeline budgets pass; browser P1, P5, P6, P9 fail on Slow 4G lab |
+| 12 Merged report | done: REPORT.md (183 spec items: 151 PASSING, 9 FAILING, 7 UNDECIDED, 13 UNVERIFIED, 3 N/A; 110 findings, 94 fixed, 16 open). Orchestrator spot-checked summary, OR-2 section and 49 cited commits |
 
 ## Agents
 
@@ -73,4 +73,4 @@
 | Fixer docs (loop 2) | a5af87834fa25f930 | .claude/worktrees/agent-a5af87834fa25f930, branch fix/loop2-docs | from ddec48a | done: 2 commits, 6 new doc gates, merged |
 | Fixer web (loop 2) | a40c184ad8ad4858f | .claude/worktrees/agent-a40c184ad8ad4858f, branch fix/loop2-web | from 0e1bc12 | done: 4 commits, web 193, merged |
 | Fixer contracts (loop 2) | a719c1dd005cbe0b5 | .claude/worktrees/agent-a719c1dd005cbe0b5, branch fix/loop2-contracts | from ddec48a | done: 6 commits, mutation survivors 21 -> 1, merged |
-| Live perf (Phase 5) | a2b61cec1720aebd5 | own worktree | 30beae6 | running |
+| Live perf (Phase 5) | a2b61cec1720aebd5 | .claude/worktrees/agent-a2b61cec1720aebd5 | 30beae6 | done: 2,893 Open-Meteo calls, no 429s |
