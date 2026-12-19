@@ -1,5 +1,30 @@
 """Pure functions that turn raw daily series into the numbers the app shows. Unit-tested."""
+import re
 from datetime import date, timedelta
+
+TRIPLET = re.compile(r"\d+:[A-Z]{2}:SNTL")
+# Generous box around the western states SNOTEL covers here (WA..NM, CA..SD). A station outside it is bad metadata.
+LAT_RANGE = (30.0, 50.0)
+LON_RANGE = (-126.0, -95.0)
+
+
+def valid_triplet(t) -> bool:
+    """Triplets end up in file names, so only `<number>:<STATE>:SNTL` is accepted."""
+    return isinstance(t, str) and TRIPLET.fullmatch(t) is not None
+
+
+def in_west(lat, lon) -> bool:
+    ok = all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (lat, lon))
+    return ok and LAT_RANGE[0] <= lat <= LAT_RANGE[1] and LON_RANGE[0] <= lon <= LON_RANGE[1]
+
+
+def std_offset_hours(state, lat, lon):
+    """Standard-time UTC offset. SNOTEL reports in local standard time all year, so no daylight saving."""
+    if state == "ID":
+        return -8 if lat >= 45.5 else -7  # north of the Salmon River keeps Pacific time (approximate line)
+    if state == "OR" and lon > -117.6 and lat < 44.6:
+        return -7  # Malheur County is on Mountain time
+    return -8 if state in ("WA", "OR", "CA", "NV") else -7
 
 
 def water_year(d: date) -> int:

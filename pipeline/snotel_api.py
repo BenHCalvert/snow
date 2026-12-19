@@ -1,8 +1,9 @@
 """Thin client for the NRCS AWDB REST API and the OSRM routing table (standard library only)."""
-import json
 import time
 import urllib.parse
 import urllib.request
+
+from guards import fetch_json, finite
 
 API = "https://wcc.sc.egov.usda.gov/awdbRestApi/services/v1"
 OSRM = "https://router.project-osrm.org/table/v1/driving"
@@ -11,16 +12,21 @@ UA = {"User-Agent": "snow-within-reach/0.1"}
 WESTERN_STATES = ["WA", "OR", "ID", "MT", "WY", "CA", "NV", "UT", "CO", "AZ", "NM", "SD"]
 
 
-def get_json(url, timeout=120, tries=4):
+def get_json(url, timeout=120, tries=4, seconds=None):
+    """GET and parse JSON, retrying. Each try must finish within `timeout` seconds as a whole (not just per socket
+    read); `seconds`, if given, bounds all tries together. Non-finite numbers in the body read as None."""
+    end = None if seconds is None else time.monotonic() + seconds
     for i in range(tries):
+        left = timeout if end is None else min(timeout, end - time.monotonic())
         try:
-            req = urllib.request.Request(url, headers=UA)
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                return json.load(r)
+            if left <= 0:
+                raise TimeoutError(f"no answer within {seconds:.0f} s")
+            return fetch_json(urllib.request.urlopen, urllib.request.Request(url, headers=UA), left)
         except Exception:
-            if i == tries - 1:
+            pause = 3 * (i + 1)
+            if i == tries - 1 or (end is not None and time.monotonic() + pause >= end):
                 raise
-            time.sleep(3 * (i + 1))
+            time.sleep(pause)
 
 
 def stations(state, network="SNTL"):
@@ -31,14 +37,14 @@ def stations(state, network="SNTL"):
     return get_json(f"{API}/stations?{q}")
 
 
-def daily(triplets, elements, start, end, median=False):
-    """Return {triplet: {element: {date: (value, median)}}} for one batch of stations."""
+def daily(triplets, elements, start, end, median=False, **kw):
+    """Return {triplet: {element: {date: (value, median)}}} for one batch of stations. `kw` goes to get_json."""
     params = {"stationTriplets": ",".join(triplets), "elements": ",".join(elements),
               "duration": "DAILY", "beginDate": start, "endDate": end}
     if median:
         params["centralTendencyType"] = "MEDIAN"
     out = {}
-    for st in get_json(f"{API}/data?{urllib.parse.urlencode(params)}"):
+    for st in get_json(f"{API}/data?{urllib.parse.urlencode(params)}", **kw):
         d = out.setdefault(st["stationTriplet"], {})
         for e in st.get("data", []):
             d[e["stationElement"]["elementCode"]] = {
@@ -53,6 +59,9 @@ def drive_hours(origin, dests):
         chunk = dests[i:i + 90]
         coords = ";".join([f"{origin[1]:.5f},{origin[0]:.5f}"] + [f"{lon:.5f},{lat:.5f}" for lat, lon in chunk])
         d = get_json(f"{OSRM}/{coords}?sources=0&annotations=duration")
-        out += [None if s is None else s / 3600 for s in d["durations"][0][1:]]
+        row = d["durations"][0][1:]
+        if len(row) != len(chunk) or any(s is not None and not (finite(s) and s >= 0) for s in row):
+            raise ValueError(f"OSRM returned an unusable duration row: {str(row)[:200]}")  # abort before writing
+        out += [None if s is None else s / 3600 for s in row]
         time.sleep(1.5)  # the public demo server is shared; be polite
     return out

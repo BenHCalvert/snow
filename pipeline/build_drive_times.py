@@ -32,9 +32,11 @@ def main():
     a = ap.parse_args()
     hubs = json.loads((ROOT / "hubs.json").read_text())
     path = ROOT / "data" / "drive_times.json"
+    if a.only is not None and not a.only.strip(", "):
+        sys.exit("--only needs at least one hub id (an empty list would re-route every hub)")
     out = json.loads(path.read_text()) if a.only and path.exists() else {}
     if a.only:
-        wanted = set(a.only.split(","))
+        wanted = {h.strip() for h in a.only.split(",") if h.strip()}
         unknown = wanted - {h["id"] for h in hubs}
         if unknown:
             sys.exit(f"unknown hub ids: {sorted(unknown)}")

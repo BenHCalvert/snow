@@ -12,16 +12,21 @@ then `snow-engine build` grades every model against SNOTEL, weights and blends t
 forecast.json + forecast/<id>_<state>.json.
 
 Never fails the deploy. If Open-Meteo or the engine fails, it republishes the last good forecast (if under a
-day old) marked stale, or writes forecast.json with status "unavailable".
+day old) marked stale, or writes forecast.json with status "unavailable". The whole step is held to STEP_SECONDS
+so a slow or limiting upstream can't run the job into its timeout.
 
 Budget for ~87 Idaho stations: the forecast is ~350 Open-Meteo calls a run (~2,800 a day at 8 runs). Verification
 history (precipitation and temperature only; wind isn't verified yet) is about 21 calls per station, so it is fetched
-at most once per UTC day and kept in --cache, which the Action restores between runs. The cache is a rate-limit memo,
-not state: delete it and the next run rebuilds the same thing from the rolling window.
+at most once per UTC day and kept in --cache, which the Action restores between runs (~4,600 calls on a normal day).
+The cache also keeps a ledger of the calls sent today: a run stops at DAILY_CALLS_CAP, and a run that finds no
+ledger (the cache came back empty) is held to COLD_RUN_CALLS_CAP, so even a day of cache misses stays under the
+free tier's 10,000. The cache is a rate-limit memo, not state: delete it and the next runs rebuild the same thing
+from the rolling window.
 """
 import argparse
 import gzip
 import json
+import math
 import pathlib
 import shutil
 import subprocess
@@ -30,6 +35,8 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
 import openmeteo  # noqa: E402
+from guards import clean_text, finite, loads, no_workflow_commands, scrub  # noqa: E402
+from metrics import in_west, std_offset_hours, valid_triplet  # noqa: E402
 from snotel_api import daily  # noqa: E402
 
 ROOT = pathlib.Path(__file__).parent.parent
@@ -39,25 +46,22 @@ WINDOW_DAYS = 60
 FORECAST_BATCH = 20  # ~4 calls per station (precip, temperature, 3 wind variables x 8 models)
 HISTORY_BATCH = 5  # ~21 calls per station
 MAX_STALE_HOURS = 24
+STEP_SECONDS = 10 * 60  # no upstream request starts after this; the job's limit is 45 min for every step
+ENGINE_SECONDS = (60, 600)  # the engine gets what is left of STEP_SECONDS, within these bounds (it takes ~3 s)
+DAILY_CALLS_CAP = 8_000  # Open-Meteo calls per UTC day across runs; the free tier is 10,000
+COLD_RUN_CALLS_CAP = 1_200  # a run without the cache can't know today's spend: 8 such runs still stay under 10,000
+HISTORY_TRIES_PER_DAY = 2  # stations whose history failed are retried once more that day, then use yesterday's
 
 
 def log(msg):
-    print(msg, file=sys.stderr, flush=True)
-
-
-def std_offset_hours(state, lat, lon):
-    """Standard-time UTC offset. SNOTEL reports in local standard time all year, so no daylight saving."""
-    if state == "ID":
-        return -8 if lat >= 45.5 else -7  # north of the Salmon River keeps Pacific time (approximate line)
-    if state == "OR" and lon > -117.6 and lat < 44.6:
-        return -7  # Malheur County is on Mountain time
-    return -8 if state in ("WA", "OR", "CA", "NV") else -7
+    print(no_workflow_commands(msg), file=sys.stderr, flush=True)
 
 
 def forecast_stations(stations, states):
-    """Stations to forecast. Elevation is required: without it Open-Meteo would downscale to the wrong height."""
-    return [s for s in stations if s.get("st") in states and s.get("lat") is not None and s.get("lon") is not None
-            and (s.get("elev") or 0) > 0]
+    """Stations to forecast. Elevation is required: without it Open-Meteo would downscale to the wrong height.
+    The triplet must be well formed (it becomes a file name) and the coordinates real."""
+    return [s for s in stations if isinstance(s, dict) and s.get("st") in states and valid_triplet(s.get("t"))
+            and in_west(s.get("lat"), s.get("lon")) and finite(s.get("elev")) and s["elev"] > 0]
 
 
 def engine_models(engine):
@@ -76,44 +80,78 @@ def load_history_cache(cache, day):
     if not p.exists():
         return {}
     try:
-        return json.loads(gzip.decompress(p.read_bytes()))
+        data = loads(gzip.decompress(p.read_bytes()))
+        if not isinstance(data, dict):
+            raise ValueError("not an object")
+        return data
     except Exception as e:
         log(f"history cache unreadable ({e}); refetching")
         return {}
 
 
 def save_history_cache(cache, day, data):
+    """Write today's history. Keeps the newest earlier day too: it stands in for stations whose fetch failed today."""
     cache.mkdir(parents=True, exist_ok=True)
-    for old in cache.glob("history-*.json.gz"):
-        if old.name != f"history-{day}.json.gz":
-            old.unlink()
-    (cache / f"history-{day}.json.gz").write_bytes(gzip.compress(json.dumps(data, separators=(",", ":")).encode()))
+    earlier = sorted(p for p in cache.glob("history-*.json.gz") if p.name < f"history-{day}.json.gz")
+    for old in earlier[:-1]:
+        old.unlink()
+    (cache / f"history-{day}.json.gz").write_bytes(
+        gzip.compress(json.dumps(data, separators=(",", ":"), allow_nan=False).encode()))
 
 
-def latest_history_cache(cache):
-    files = sorted(cache.glob("history-*.json.gz"))
+def previous_history_cache(cache, day):
+    """The newest history saved before `day` ({} if none)."""
+    files = sorted(p for p in cache.glob("history-*.json.gz") if p.name < f"history-{day}.json.gz")
     return load_history_cache(cache, files[-1].name[8:18]) if files else {}
 
 
-def fetch_obs(sts, start, end):
-    """{triplet: {"prec": {date: v}, "tmax": {...}, "tmin": {...}}} from NRCS. Missing stations are skipped."""
+def load_ledger(cache, day):
+    """Open-Meteo calls already sent today, and how many times today's history fetch has run. None if there is no
+    readable ledger, which means the cache came back empty: this run can't know what today already spent."""
+    try:
+        d = json.loads((cache / "ledger.json").read_text())
+        calls, tries = float(d["calls"]), int(d["history_tries"])
+        if not math.isfinite(calls) or calls < 0 or tries < 0:
+            raise ValueError("bad numbers")
+    except Exception:
+        return None
+    if d.get("day") != day:
+        return {"day": day, "calls": 0.0, "history_tries": 0}
+    return {"day": day, "calls": calls, "history_tries": tries}
+
+
+def save_ledger(cache, ledger):
+    try:
+        cache.mkdir(parents=True, exist_ok=True)
+        (cache / "ledger.json").write_text(json.dumps(ledger))
+    except Exception as e:
+        log(f"could not save the call ledger: {e}")
+
+
+def fetch_obs(sts, start, end, time_left=lambda: math.inf):
+    """{triplet: {"prec": {date: v}, "tmax": {...}, "tmin": {...}}} from NRCS. Missing stations are skipped, and
+    so are the remaining batches once `time_left()` runs out."""
     out = {}
     for i in range(0, len(sts), 25):
         batch = [s["t"] for s in sts[i:i + 25]]
+        left = time_left()
+        if left <= 0:
+            log("nrcs: out of time; skipping the remaining observation batches")
+            break
         try:
-            raw = daily(batch, ["PREC", "TMAX", "TMIN"], start, end)
+            raw = daily(batch, ["PREC", "TMAX", "TMIN"], start, end, **({} if left == math.inf else {"seconds": left}))
         except Exception as e:
-            log(f"nrcs: observations batch failed: {e}")
+            log(f"nrcs: observations batch failed: {clean_text(e)}")
             continue
         for t, els in raw.items():
-            out[t] = {k.lower(): {d: v[0] for d, v in els.get(k, {}).items() if v[0] is not None}
+            out[t] = {k.lower(): {d: v[0] for d, v in els.get(k, {}).items() if finite(v[0])}
                       for k in ("PREC", "TMAX", "TMIN")}
     return out
 
 
 def write_unavailable(out_dir, reason, now):
     (out_dir / "forecast.json").write_text(json.dumps({
-        "status": "unavailable", "reason": reason, "built": now.isoformat(timespec="minutes"),
+        "status": "unavailable", "reason": clean_text(reason), "built": now.isoformat(timespec="minutes"),
         "attribution": "Weather data by Open-Meteo.com (CC BY 4.0)"}))
     log(f"forecast unavailable: {reason}")
 
@@ -124,12 +162,13 @@ def publish_last_good(cache, out_dir, reason, now):
     try:
         index = json.loads((last / "forecast.json").read_text())
         built = datetime.fromisoformat(index["built"].replace("Z", "+00:00"))
+        age = now - built  # raises for a built time without a zone
     except Exception:
         return False
-    if now - built > timedelta(hours=MAX_STALE_HOURS):
-        return False
+    if not timedelta(minutes=-10) <= age <= timedelta(hours=MAX_STALE_HOURS):
+        return False  # too old, or dated in the future (then its age can't be trusted)
     index["status"] = "stale"
-    index["staleReason"] = reason
+    index["staleReason"] = clean_text(reason)
     (out_dir / "forecast.json").write_text(json.dumps(index, separators=(",", ":")))
     if (last / "forecast").exists():
         shutil.copytree(last / "forecast", out_dir / "forecast", dirs_exist_ok=True)
@@ -148,78 +187,122 @@ def save_last_good(cache, out_dir):
 
 def fallback(cache, out_dir, reason, now):
     """Last good forecast marked stale, else unavailable. Returns the status written."""
-    if publish_last_good(cache, out_dir, reason, now):
-        return "stale"
+    try:
+        if publish_last_good(cache, out_dir, reason, now):
+            return "stale"
+    except Exception as e:
+        log(f"last good forecast unusable: {e}")
     write_unavailable(out_dir, reason, now)
     return "unavailable"
 
 
-def build(out_dir, states, engine, cache, now=None, fetch=None):
+def built_sites(out_dir):
+    """Number of stations in the engine's forecast.json (0 if it is missing or unreadable)."""
+    try:
+        sites = json.loads((out_dir / "forecast.json").read_text()).get("sites")
+        return len(sites) if isinstance(sites, dict) else 0
+    except Exception:
+        return 0
+
+
+def build(out_dir, states, engine, cache, now=None, fetch=None, seconds=STEP_SECONDS):
     """Returns the status written: "ok", "stale", or "unavailable". `fetch` overrides network calls in tests."""
     now = now or datetime.now(timezone.utc)
-    fetch = fetch or {}
     out_dir.mkdir(parents=True, exist_ok=True)
+    day = now.date().isoformat()
+    ledger = load_ledger(cache, day)
+    if ledger is None:
+        log(f"open-meteo: no call ledger in the cache; this run may send at most {COLD_RUN_CALLS_CAP} calls")
+        cap, ledger = COLD_RUN_CALLS_CAP, {"day": day, "calls": 0.0, "history_tries": 0}
+    else:
+        cap = max(0.0, DAILY_CALLS_CAP - ledger["calls"])
+    budget = openmeteo.Budget(per_minute=500, cap=cap, seconds=seconds)
+    try:
+        return _build(out_dir, states, engine, cache, now, fetch or {}, budget, ledger)
+    finally:
+        ledger["calls"] += budget.total
+        save_ledger(cache, ledger)
+
+
+def _build(out_dir, states, engine, cache, now, fetch, budget, ledger):
     try:
         models = engine_models(engine)
     except Exception as e:
-        write_unavailable(out_dir, f"engine not available: {e}", now)
-        return "unavailable"
-
-    sts = forecast_stations(json.loads((out_dir / "stations.json").read_text()), states)
+        return fallback(cache, out_dir, f"engine not available: {e}", now)
+    try:
+        sts = forecast_stations(loads((out_dir / "stations.json").read_text()), states)
+    except Exception as e:
+        return fallback(cache, out_dir, f"no station list: {e}", now)
     if not sts:
         write_unavailable(out_dir, f"no stations in {','.join(states)}", now)
         return "unavailable"
-    budget = openmeteo.Budget(per_minute=500)
 
     # 1. Current forecast.
     get_fc = fetch.get("forecast") or (lambda: openmeteo.fetch_batched(
         openmeteo.FORECAST_API, sts, lambda b: openmeteo.forecast_query(b, models), budget, FORECAST_BATCH, log=log))
     forecasts, failed = get_fc()
+    forecasts = scrub(forecasts)
     log(f"open-meteo: forecasts for {len(forecasts)} of {len(sts)} stations")
     if not forecasts:
         return fallback(cache, out_dir, next(iter(failed.values()), "no forecasts"), now)
 
-    # 2. Verification history: once per UTC day, then from the cache.
+    # 2. Verification history: once per UTC day, then from the cache. Stations whose fetch failed are retried once
+    # more that day; meanwhile (and after that) they use the previous day's history.
     day = now.date().isoformat()
     history = load_history_cache(cache, day)
     missing = [s for s in sts if s["t"] not in history]
-    if missing:
+    if missing and ledger["history_tries"] < HISTORY_TRIES_PER_DAY:
+        ledger["history_tries"] += 1
         start, end = history_window(now)
         get_hist = fetch.get("history") or (lambda: openmeteo.fetch_batched(
             openmeteo.PREVIOUS_RUNS_API, missing, lambda b: openmeteo.history_query(b, models, start, end),
             budget, HISTORY_BATCH, log=log))
-        got, bad = get_hist()
-        history.update(got)
+        got, _ = get_hist()
+        history.update(scrub(got))
         if got:
             save_history_cache(cache, day, history)
-        if bad:
-            # Yesterday's history is still a fine record of skill; better than priors alone.
-            old = latest_history_cache(cache)
-            history.update({t: old[t] for t in bad if t in old and t not in history})
+    elif missing:
+        log(f"open-meteo: history for {len(missing)} stations already failed {HISTORY_TRIES_PER_DAY}x today")
+    still = [s["t"] for s in sts if s["t"] not in history]
+    if still:
+        # Yesterday's history is still a fine record of skill; better than priors alone.
+        old = previous_history_cache(cache, day)
+        history.update({t: old[t] for t in still if t in old})
     log(f"open-meteo: verification history for {len(history)} of {len(sts)} stations "
-        f"(~{budget.total:.0f} calls this run)")
+        f"(~{budget.total:.0f} calls this run, ~{ledger['calls'] + budget.total:.0f} today)")
 
     # 3. What SNOTEL observed over the same window.
     start = (now.date() - timedelta(days=WINDOW_DAYS + 2)).isoformat()
-    obs = (fetch.get("obs") or (lambda: fetch_obs(sts, start, now.date().isoformat())))()
+    obs = scrub((fetch.get("obs") or (lambda: fetch_obs(sts, start, now.date().isoformat(), budget.time_left)))())
 
     stations = [{
         "t": s["t"], "name": s["name"], "offset_h": std_offset_hours(s["st"], s["lat"], s["lon"]),
-        "forecast": forecasts.get(s["t"]) or {"error": True, "reason": failed.get(s["t"], "no forecast")},
+        "forecast": forecasts.get(s["t"]) or {"error": True, "reason": clean_text(failed.get(s["t"], "no forecast"))},
         "history": history.get(s["t"]), "obs": obs.get(s["t"]), "recent": s.get("dDepth3"),
     } for s in sts]
     cache.mkdir(parents=True, exist_ok=True)
     inp = cache / "engine-input.json"
     inp.write_text(json.dumps({"built": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "window_days": WINDOW_DAYS,
-                               "stations": stations}, separators=(",", ":")))
+                               "stations": stations}, separators=(",", ":"), allow_nan=False))
     if (out_dir / "forecast").exists():
         shutil.rmtree(out_dir / "forecast")
-    res = subprocess.run([str(engine), "build", "--input", str(inp), "--out", str(out_dir)],
-                         capture_output=True, text=True, timeout=600)
+    limit = round(max(ENGINE_SECONDS[0], min(ENGINE_SECONDS[1], budget.time_left())))
+    try:
+        res = subprocess.run([str(engine), "build", "--input", str(inp), "--out", str(out_dir)],
+                             capture_output=True, text=True, timeout=limit)
+    except subprocess.TimeoutExpired:
+        return fallback(cache, out_dir, f"engine timed out after {limit} s", now)
+    except OSError as e:
+        return fallback(cache, out_dir, f"engine failed to start: {e}", now)
+    finally:
+        inp.unlink(missing_ok=True)
     log(res.stderr.strip())
-    inp.unlink(missing_ok=True)
     if res.returncode != 0:
         return fallback(cache, out_dir, f"engine failed: {res.stderr.strip()[-300:]}", now)
+    n = built_sites(out_dir)
+    if n == 0:
+        # A build with no stations is a failure: never published as ok, never the 24-hour fallback.
+        return fallback(cache, out_dir, f"engine built 0 of {len(sts)} stations", now)
     save_last_good(cache, out_dir)
     return "ok"
 
@@ -231,7 +314,15 @@ def main():
     p.add_argument("--engine", default=str(ROOT / "engine" / "target" / "release" / "snow-engine"))
     p.add_argument("--cache", default=str(ROOT / ".cache" / "forecast"))
     a = p.parse_args()
-    status = build(pathlib.Path(a.out), a.states.split(","), pathlib.Path(a.engine), pathlib.Path(a.cache))
+    out, cache = pathlib.Path(a.out), pathlib.Path(a.cache)
+    try:
+        status = build(out, a.states.split(","), pathlib.Path(a.engine), cache)
+    except Exception as e:  # never fail the deploy: anything unexpected still leaves a forecast.json behind
+        log(f"forecast step error: {type(e).__name__}: {e}")
+        try:
+            status = fallback(cache, out, f"forecast step error: {type(e).__name__}", datetime.now(timezone.utc))
+        except Exception:
+            status = "unavailable"
     if status != "ok":
         print(f"::warning::Forecast is {status}; the site deploys without a fresh forecast.")
 
