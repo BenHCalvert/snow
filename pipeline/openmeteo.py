@@ -78,12 +78,18 @@ class Budget:
             self.pause(max(0.5, 60 - (now - self.sent[0][0])))
 
 
+def meters(ft):
+    """Feet to whole meters, halves rounded up like the browser's Math.round (web/src/forecast.ts openMeteoUrl), so
+    Refresh asks for the same elevation the scheduled job does. Python's round() rounds halves to even."""
+    return math.floor(ft * 0.3048 + 0.5)
+
+
 def location_params(stations):
     """Comma-separated coordinates. Elevation (meters) makes Open-Meteo downscale temperature to the station."""
     return {
         "latitude": ",".join(f"{s['lat']:.4f}" for s in stations),
         "longitude": ",".join(f"{s['lon']:.4f}" for s in stations),
-        "elevation": ",".join(str(round(s["elev"] * 0.3048)) for s in stations),
+        "elevation": ",".join(str(meters(s["elev"])) for s in stations),
     }
 
 
