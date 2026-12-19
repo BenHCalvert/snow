@@ -29,8 +29,8 @@
 | 6 Cross-check (loop 1) | done for 7 of 8 reports, see crosscheck-loop1.md |
 | 7 Report (loop 1) | loop-1 packet pushed (fe355d2); merged report written at the end |
 | 8 Fix (loop 1) | engine, web, pipeline merged into session branch at 932e53f (all suites green: engine 128, pipeline 96, web 143 + 3 skipped); docs merged; orchestrator fixed panel rain help text. Loop-2 pinned SHA 0e1bc12 (engine 128, pipeline 110, web 143 + 3 skipped) |
-| 9 Re-review (loop 2, pinned 0e1bc12) | running |
-| 10 Fix (loop 2) + final report | pending |
+| 9 Re-review (loop 2, pinned 0e1bc12) | done except future maintainer; all loop-2 repros re-run and reproduce (see crosscheck-loop2.md) |
+| 10 Fix (loop 2) + final report | fixers running |
 
 ## Agents
 
@@ -64,5 +64,8 @@
 | On-call SRE (loop 2) | ada194fcda6ce77af | .claude/worktrees/agent-ada194fcda6ce77af | 0e1bc12 | done: 2 medium, 1 low-medium, 2 low |
 | Upstream good citizen (loop 2) | ad92b29e608ee0f40 | .claude/worktrees/agent-ad92b29e608ee0f40 | 0e1bc12 | done: 2 medium, 3 low |
 | Spec auditor (loop 2) | a34c417fa09c38aab | .claude/worktrees/agent-a34c417fa09c38aab | 0e1bc12 | done: 10 contradictions (1 medium) |
-| Future maintainer (loop 2) | a58b5f1f5d22c9b19 | own worktree | 0e1bc12 | running |
+| Future maintainer (loop 2) | a58b5f1f5d22c9b19 | .claude/worktrees/agent-a58b5f1f5d22c9b19 | 0e1bc12 | done: 2 high (test gaps), several medium/low; mutation 43/73 killed |
 | Static perf (loop 2) | a2da608caf60c3003 | .claude/worktrees/agent-a2da608caf60c3003 | 0e1bc12 | done: P2, P3, P8 now pass; first map on 4G est. 4.4-5.4 s; budget gap under cache failure |
+| Fixer pipeline (loop 2) | afb26409d9e48e002 | .claude/worktrees/agent-afb26409d9e48e002, branch fix/loop2-pipeline | from 0e1bc12 | done: 8 commits, pipeline 159, merged at c0be6d2 |
+| Fixer engine (loop 2) | a490e9a863d12cb8f | .claude/worktrees/agent-a490e9a863d12cb8f, branch fix/loop2-engine | from 0e1bc12 | done: 6 commits, engine 139 pass, merged |
+| Fixer web (loop 2) | a40c184ad8ad4858f | .claude/worktrees/agent-a40c184ad8ad4858f, branch fix/loop2-web | from 0e1bc12 | done: 4 commits, web 193, merged |

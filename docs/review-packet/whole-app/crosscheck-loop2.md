@@ -7,3 +7,12 @@
 | loop2/on-call-sre.md | 3 | 3 | README cited as :97-98 for "under a day old", actual :100; README :133-135 rollback section starts :131. Minor drift, claims correct |
 | loop2/spec-auditor.md | 6 | 6 | hostile_input.rs:162 quote abbreviated; `Option::is_none_or` confirmed (stable since Rust 1.82), so SA2-8 holds |
 | perf/static-loop2.md | n/a | n/a | numbers agree with the loop-1 fix verification (WASM 233,395 B; normal day 4,633) and with upstream/SRE loop 2 on the cache-failure gap |
+| loop2/confused-client.md | 5 | 5 | snotel.py:27 quote abbreviated with "..." |
+
+## Reproductions re-run at 0e1bc12 (clean worktree)
+No loop-2 finding is rated high. All loop-2 repro tests re-run anyway: pipeline 23 fail / 28 (SRE2-1 header trickle, OR-1/SRE2-2 overrun, SRE2-4, UGC2-1..3, H2-3, H2-4, H2-5, H2-6 reproduce); engine spec_audit_loop2 4 fail / 5 (SA2-1 high/low/call, SA2-7 warning text); web 16 fail / 18 (CC2-5 aborted signal, H2-1, H2-2/SA2-3, H2-6, H2-7/SA2-5, SA2-4, SA2-6, SA2-7, UGC2-4). No downgrades.
+
+## Future maintainer (loop 2, arrived after the fixers started)
+- Citations: 6 / 6 sampled matched (build_forecast.py:43 quote abbreviated).
+- High repros re-run at 0e1bc12: M-1 `maintainer_loop2.rs` fails (`a_misspelled_station_key_is_not_silently_ignored`); M-2 confirmed by inspection: `engine/tests/galena.rs:147` returns early unless `SNOW_WRITE_FIXTURES` is set, so committed fixtures are never compared with engine output. Pipeline M-6/M-7: 3 / 3 fail as reported.
+- Routing: M-3 is the same defect as H2-2/SA2-3 (web loop-2 fixer). M-1, M-2, M-4/5/12, M-6/7, M-8, M-9..11 go to a contracts-and-tests fixer on the merged loop-2 base, to avoid conflicting with the three running fixers.
