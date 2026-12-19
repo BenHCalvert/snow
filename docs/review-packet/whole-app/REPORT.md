@@ -27,6 +27,9 @@
 
 ---
 
+
+> **Update 2026-12-19, after the owner's decision:** OR-2 is FIXED in `5ab7c35` with option (a): `LEDGER_TRUSTED_HOURS = 30`. The owner accepted the cost (a day with cache saves failing all day refetches history on every run until Open-Meteo's daily limit stops it). New test `pipeline/tests/test_history_refresh_on_cron_gaps.py`; all suites pass (engine 149, pipeline 197 on Python 3.12 and 3.13, web 201 with the size budgets run). The branch was then pushed to `main`.
+
 ## 0. Summary
 
 Scope was the whole repository at `46ea647`: the Python pipeline, the Rust forecast engine (CLI and WASM), the React and

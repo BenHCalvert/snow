@@ -78,3 +78,4 @@
 ## Delivered
 - REPORT.md (this folder) and a private report page for the owner: https://claude.ai/artifact/KEnM1HyMCgywAvBZ1fNbTb
 - Session branch claude/festive-clarke-s6iy9m pushed; main untouched; no deploy.
+- OR-2 fixed in 5ab7c35 (owner chose option a, 30 h window). All suites green. Owner approved pushing to main.
