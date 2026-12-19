@@ -93,6 +93,12 @@ class Base(unittest.TestCase):
     def stations(self, sts):
         (self.out / "stations.json").write_text(json.dumps(sts))
 
+    def trust_ledger(self, now=NOW):
+        """Seed today's call ledger, as the Action's cache restores it (a run without one fetches no history)."""
+        self.cache.mkdir(parents=True, exist_ok=True)
+        (self.cache / "ledger.json").write_text(json.dumps({"day": now.date().isoformat(), "calls": 0,
+                                                            "history_tries": 0}))
+
     def index(self):
         return json.loads((self.out / "forecast.json").read_text())
 
@@ -190,7 +196,7 @@ class HistoryFallback(Base):
         a, b = idaho(2)
         self.stations([a, b])
         yesterday = (NOW.date() - timedelta(days=1)).isoformat()
-        self.cache.mkdir()
+        self.trust_ledger()
         (self.cache / f"history-{yesterday}.json.gz").write_bytes(gzip.compress(json.dumps(
             {a["t"]: {"y": 1}, b["t"]: {"y": 2}}).encode()))
         cap = self.dir / "engine-input.json"
@@ -215,6 +221,7 @@ class StepDeadline(Base):
             made.append(real_budget(**kw, clock=vc.clock, sleep=vc.sleep))
             return made[-1]
         self.stations(idaho(87))
+        self.trust_ledger()
         real_get = om.get
 
         def get(url, query, b, **kw):
@@ -331,6 +338,10 @@ class RequestDeadline(unittest.TestCase):
 @unittest.skipIf(REAL_ENGINE is None, "engine not built (cargo build --release in engine/)")
 class RealEngine(Base):
     """The same rules against the real engine binary."""
+
+    def setUp(self):
+        super().setUp()
+        self.trust_ledger()
 
     def om_forecast(self, now):
         import test_forecast as tf

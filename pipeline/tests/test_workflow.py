@@ -3,7 +3,10 @@ Plain text checks: the pipeline uses the standard library only, so no YAML parse
 """
 import pathlib
 import re
+import sys
 import unittest
+
+sys.path.insert(0, str(pathlib.Path(__file__).parents[1]))
 
 WORKFLOW = pathlib.Path(__file__).parents[2] / ".github" / "workflows" / "deploy.yml"
 
@@ -64,6 +67,30 @@ class Workflow(unittest.TestCase):
         self.assertNotRegex(self.TEXT, r"uses: actions/cache@", "the all-in-one cache action saves only on success")
         keys = re.findall(r"key: (forecast-\S+)", self.TEXT)
         self.assertEqual(len(set(keys)), 1, "restore and save use the same key")
+
+    def test_sre2_2_forecast_step_stops_itself_before_the_step_timeout(self):
+        """The runner's step timeout signals only the step's shell, so python would be orphaned and leave no
+        forecast.json. The script's own hard limit fires first, then `timeout` stops (and kills) it, all before the
+        step timeout, so no orphan can write into the cache while it is saved."""
+        import build_forecast as bf
+        s = step(self.TEXT, "Build forecast")
+        step_s = int(re.search(r"timeout-minutes:\s*(\d+)", s).group(1)) * 60
+        m = re.search(r"run: timeout --kill-after=(\d+)s (\d+)m python pipeline/build_forecast\.py\s*$", s)
+        self.assertIsNotNone(m, "the forecast step runs under `timeout --kill-after=<s>s <m>m`")
+        kill_after, stop_at = int(m.group(1)), int(m.group(2)) * 60
+        self.assertLess(bf.HARD_SECONDS, stop_at)
+        self.assertLess(stop_at + kill_after, step_s)
+        self.assertLess(bf.STEP_SECONDS + 2 * 60, bf.HARD_SECONDS, "room for the engine after the last request")
+
+    def test_sre2_2_a_forecast_is_ensured_before_the_site_is_built(self):
+        all_steps = steps(self.TEXT)
+        names = [s.split("\n")[0] for s in all_steps]
+        forecast = next(i for i, n in enumerate(names) if "Build forecast" in n)
+        site = next(i for i, n in enumerate(names) if "Build site" in n)
+        ensure = [i for i, s in enumerate(all_steps) if "build_forecast.py --ensure" in s]
+        self.assertEqual(len(ensure), 1)
+        self.assertTrue(forecast < ensure[0] < site)
+        self.assertRegex(all_steps[ensure[0]], r"if: always\(\)")
 
 
 if __name__ == "__main__":

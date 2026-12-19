@@ -23,6 +23,9 @@ UA = {"User-Agent": "snow-within-reach/0.2 (+https://github.com/BenHCalvert/snow
 COMMON = {"temperature_unit": "fahrenheit", "precipitation_unit": "inch", "timezone": "GMT"}
 
 
+CAP_REACHED = "call cap reached"  # in the error text when the run's call cap stops a request
+
+
 class OpenMeteoError(Exception):
     """A request that failed after retries, or one not worth retrying (the daily limit). `stop` means the rest of
     this run's requests would fail the same way (a daily or hourly limit, the run's call cap or deadline)."""
@@ -55,13 +58,13 @@ class Budget:
 
     def pause(self, seconds, sleep=None, why="out of time for this run"):
         """Sleep, unless that would run past the deadline (then give up instead)."""
-        if seconds > self.time_left():
+        if not math.isfinite(seconds) or seconds > self.time_left():
             raise OpenMeteoError(why, stop=True)
-        (sleep or self.sleep)(seconds)
+        (sleep or self.sleep)(max(0.0, seconds))
 
     def wait_for(self, weight):
         if self.cap is not None and self.total + weight > self.cap:
-            raise OpenMeteoError(f"call cap reached ({self.total:.0f} of {self.cap:.0f} calls)", stop=True)
+            raise OpenMeteoError(f"{CAP_REACHED} ({self.total:.0f} of {self.cap:.0f} calls)", stop=True)
         while True:
             if self.time_left() <= 0:
                 raise OpenMeteoError("out of time for this run", stop=True)
@@ -120,16 +123,20 @@ def _read_error(e):
 
 
 def _retry_after(e):
+    """The wait a 429 asks for, in seconds; None when the header is missing or not a usable number (negative, NaN,
+    infinite or an HTTP date), so the caller uses its own default instead of raising on it."""
     try:
-        return float(e.headers.get("Retry-After"))
+        s = float(e.headers.get("Retry-After"))
     except Exception:
         return None
+    return s if math.isfinite(s) and s >= 0 else None
 
 
 def get(url, query, budget, tries=4, backoff=5.0, timeout=120, opener=urllib.request.urlopen, sleep=time.sleep):
     """GET with retries and exponential backoff. Returns a list with one response per location, in order.
 
-    `timeout` bounds each attempt as a whole (not just each socket read). Waits never run past the budget's deadline.
+    `timeout` bounds each attempt as a whole in wall-clock time (status line, headers and body), and no attempt runs
+    past the budget's deadline. Waits never run past it either.
     A daily or hourly limit, the run's call cap and the deadline raise at once with `stop` set."""
     full = f"{url}?{urllib.parse.urlencode(query)}"
     weight = query_weight(query)

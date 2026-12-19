@@ -9,19 +9,22 @@ Writes:
   meta.json             build time and counts
 
 NRCS data is checked on the way in: a station with a malformed triplet or coordinates outside the West is skipped
-(and logged), non-numeric values and negative snow depth or SWE are treated as missing, and the JSON written is
-strict (no NaN or Infinity, which browsers can't parse). A state with no stations, or a snapshot missing many of the
+(and logged), non-numeric values, negative snow depth or SWE, and values dated after today are treated as missing, and
+the JSON written is strict (no NaN or Infinity, which browsers can't parse). If NRCS fails, the step fails (so the
+previous site stays live) and the error is logged with upstream text kept from starting a workflow command. A state with no stations, or a snapshot missing many of the
 stations the hubs list, is flagged with a ::warning:: in the Actions log; the deploy still goes ahead.
 """
 import argparse
 import json
 import pathlib
 import sys
+import threading
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, str(pathlib.Path(__file__).parent))
-from guards import clean_text, finite  # noqa: E402
+from guards import clean_text, finite, no_workflow_commands  # noqa: E402
 from metrics import (align_to_wy, change_over, in_west, is_stale, last_valid,  # noqa: E402
                      pct_of_median, std_offset_hours, valid_triplet, water_year, wy_start)
 from snotel_api import WESTERN_STATES, daily, stations  # noqa: E402
@@ -52,12 +55,15 @@ def station_ok(s, states):
         and in_west(s.get("latitude"), s.get("longitude"))
 
 
-def clean_values(d):
-    """{element: {date: (value, median)}} with non-numbers, and negative depth or SWE, as None."""
+def clean_values(d, latest):
+    """{element: {date: (value, median)}} with non-numbers, and negative depth or SWE, as None. Dates after `latest`
+    (ISO) are dropped: a reading from the future would show as current and never go stale."""
     out = {}
     for e, by_day in d.items():
         rows = {}
         for k, v in by_day.items():
+            if not k <= latest:
+                continue
             ok = isinstance(v, (list, tuple)) and len(v) == 2
             value, median = (number(v[0]), number(v[1])) if ok else (None, None)
             if e in NON_NEGATIVE and value is not None and value < 0:
@@ -94,9 +100,20 @@ def build(out_dir: pathlib.Path, states, now=None):
 
     batches = [[s["stationTriplet"] for s in sts[i:i + BATCH]] for i in range(0, len(sts), BATCH)]
     raw = {}
+    failed = threading.Event()
+
+    def fetch(batch):
+        # Once a batch has failed the step fails anyway; batches not yet started send nothing to a struggling NRCS.
+        if failed.is_set():
+            raise RuntimeError("skipped: an earlier NRCS batch failed")
+        try:
+            return daily(batch, ["WTEQ", "SNWD", "TMAX", "TMIN"], start, today.isoformat(), median=True)
+        except Exception:
+            failed.set()
+            raise
+
     with ThreadPoolExecutor(4) as ex:
-        for part in ex.map(lambda b: daily(b, ["WTEQ", "SNWD", "TMAX", "TMIN"], start, today.isoformat(),
-                                           median=True), batches):
+        for part in ex.map(fetch, batches):
             raw.update(part)
 
     series_dir = out_dir / "series"
@@ -106,7 +123,7 @@ def build(out_dir: pathlib.Path, states, now=None):
     records = []
     for s in sts:
         t = s["stationTriplet"]
-        d = clean_values(raw.get(t, {}))
+        d = clean_values(raw.get(t, {}), today.isoformat())
         val = {e: {k: v[0] for k, v in d.get(e, {}).items()} for e in ("WTEQ", "SNWD", "TMAX", "TMIN")}
         med = {k: v[1] for k, v in d.get("WTEQ", {}).items()}
         swe_s = sorted(val["WTEQ"].items())
@@ -166,7 +183,11 @@ def main():
     p.add_argument("--out", default=str(ROOT.parent / "web" / "public" / "data"))
     p.add_argument("--states", default=",".join(WESTERN_STATES))
     a = p.parse_args()
-    build(pathlib.Path(a.out), a.states.split(","))
+    try:
+        build(pathlib.Path(a.out), a.states.split(","))
+    except Exception:  # fail the step; the traceback can carry upstream text, so keep it from running log commands
+        print(no_workflow_commands(traceback.format_exc()), file=sys.stderr, flush=True)
+        sys.exit(1)
 
 
 if __name__ == "__main__":

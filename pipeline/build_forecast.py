@@ -12,16 +12,22 @@ then `snow-engine build` grades every model against SNOTEL, weights and blends t
 forecast.json + forecast/<id>_<state>.json.
 
 Never fails the deploy. If Open-Meteo or the engine fails, it republishes the last good forecast (if under a
-day old) marked stale, or writes forecast.json with status "unavailable". The whole step is held to STEP_SECONDS
-so a slow or limiting upstream can't run the job into its timeout.
+day old) marked stale, or writes forecast.json with status "unavailable". No upstream request runs past STEP_SECONDS,
+so a slow or limiting upstream can't run the job into its timeout, and the whole step (engine included) stops itself
+at HARD_SECONDS, or when told to stop (SIGTERM, SIGINT), and still falls back. `--ensure`, run by the workflow after
+this step, does the same fallback if the step was killed before it wrote anything.
 
 Budget for ~87 Idaho stations: the forecast is ~350 Open-Meteo calls a run (~2,800 a day at 8 runs). Verification
 history (precipitation and temperature only; wind isn't verified yet) is about 21 calls per station, so it is fetched
 at most once per UTC day and kept in --cache, which the Action restores between runs (~4,600 calls on a normal day).
-The cache also keeps a ledger of the calls sent today: a run stops at DAILY_CALLS_CAP, and a run that finds no
-ledger (the cache came back empty) is held to COLD_RUN_CALLS_CAP, so even a day of cache misses stays under the
-free tier's 10,000. The cache is a rate-limit memo, not state: delete it and the next runs rebuild the same thing
-from the rolling window.
+The cache also keeps a ledger of the calls sent today, and runs stop at DAILY_CALLS_CAP. A run that can't trust the
+ledger (none came back, or the one that did was written by a run too long ago, which is what a failing cache save
+looks like) can't know today's spend, so it is cheap: it fetches no history (it grades with the newest history the
+cache has, or prior weights), sends only the forecast (~350 calls, never more than COLD_RUN_CALLS_CAP), and the ledger
+it leaves stops history fetches for the rest of the day and assumes today already spent all but what the rest of
+today's scheduled runs need. A day of cache misses, pushes and manual runs included, then stays well under the free
+tier's 10,000. A run that the cap would cut short republishes the last good forecast instead of a partial one. The
+cache is a rate-limit memo, not state: delete it and the next runs rebuild the same thing from the rolling window.
 """
 import argparse
 import gzip
@@ -29,6 +35,7 @@ import json
 import math
 import pathlib
 import shutil
+import signal
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -46,10 +53,14 @@ WINDOW_DAYS = 60
 FORECAST_BATCH = 20  # ~4 calls per station (precip, temperature, 3 wind variables x 8 models)
 HISTORY_BATCH = 5  # ~21 calls per station
 MAX_STALE_HOURS = 24
-STEP_SECONDS = 10 * 60  # no upstream request starts after this; the job's limit is 45 min for every step
+STEP_SECONDS = 10 * 60  # no upstream request starts or runs past this; the job's limit is 45 min for every step
+HARD_SECONDS = 14 * 60  # the whole step stops and falls back by then (deploy.yml stops it at 15 min, the step at 20)
 ENGINE_SECONDS = (60, 600)  # the engine gets what is left of STEP_SECONDS, within these bounds (it takes ~3 s)
 DAILY_CALLS_CAP = 8_000  # Open-Meteo calls per UTC day across runs; the free tier is 10,000
-COLD_RUN_CALLS_CAP = 1_200  # a run without the cache can't know today's spend: 8 such runs still stay under 10,000
+# A run that can't trust the ledger sends only the forecast (~350 calls); this caps it even with every retry.
+COLD_RUN_CALLS_CAP = 1_200
+LEDGER_TRUSTED_HOURS = 5  # an earlier day's ledger means "nothing spent today" only if written this recently
+CRON_EVERY_HOURS = 3  # deploy.yml "17 */3 * * *": scheduled runs left today, for what an untrusted run leaves them
 HISTORY_TRIES_PER_DAY = 2  # stations whose history failed are retried once more that day, then use yesterday's
 
 
@@ -105,9 +116,12 @@ def previous_history_cache(cache, day):
     return load_history_cache(cache, files[-1].name[8:18]) if files else {}
 
 
-def load_ledger(cache, day):
-    """Open-Meteo calls already sent today, and how many times today's history fetch has run. None if there is no
-    readable ledger, which means the cache came back empty: this run can't know what today already spent."""
+def load_ledger(cache, now):
+    """Open-Meteo calls already sent today, and how many times today's history fetch has run. None if this run can't
+    know what today already spent: no readable ledger (the cache came back empty), or one from an earlier day that
+    wasn't written in the last LEDGER_TRUSTED_HOURS. At the day's first run the ledger is the previous run's, 3 hours
+    old; an older one is what the cache restore returns while saves are failing, and runs since then went uncounted."""
+    day = now.date().isoformat()
     try:
         d = json.loads((cache / "ledger.json").read_text())
         calls, tries = float(d["calls"]), int(d["history_tries"])
@@ -115,17 +129,35 @@ def load_ledger(cache, day):
             raise ValueError("bad numbers")
     except Exception:
         return None
-    if d.get("day") != day:
-        return {"day": day, "calls": 0.0, "history_tries": 0}
-    return {"day": day, "calls": calls, "history_tries": tries}
+    if d.get("day") == day:
+        return {"day": day, "calls": calls, "history_tries": tries}
+    try:
+        age = now - datetime.fromisoformat(d["saved"])  # raises for a missing or zoneless time
+    except Exception:
+        return None
+    if not timedelta(0) <= age <= timedelta(hours=LEDGER_TRUSTED_HOURS):
+        return None
+    return {"day": day, "calls": 0.0, "history_tries": 0}
 
 
-def save_ledger(cache, ledger):
+def save_ledger(cache, ledger, now):
     try:
         cache.mkdir(parents=True, exist_ok=True)
-        (cache / "ledger.json").write_text(json.dumps(ledger))
+        (cache / "ledger.json").write_text(json.dumps({**ledger, "saved": now.isoformat(timespec="seconds")}))
     except Exception as e:
         log(f"could not save the call ledger: {e}")
+
+
+def runs_left_today(now):
+    """This run plus the scheduled runs still to come before 00:00 UTC."""
+    minutes_left = 24 * 60 - (now.hour * 60 + now.minute)
+    return max(1, math.ceil(minutes_left / (CRON_EVERY_HOURS * 60)))
+
+
+def forecast_weight(sts, models):
+    """Open-Meteo calls the forecast fetch sends for `sts`, without retries."""
+    return sum(openmeteo.query_weight(openmeteo.forecast_query(sts[i:i + FORECAST_BATCH], models))
+               for i in range(0, len(sts), FORECAST_BATCH))
 
 
 def fetch_obs(sts, start, end, time_left=lambda: math.inf):
@@ -177,12 +209,16 @@ def publish_last_good(cache, out_dir, reason, now):
 
 
 def save_last_good(cache, out_dir):
-    last = cache / "last-good"
+    """Copied aside first and then swapped in, so a step stopped part-way never leaves a half-copied last-good."""
+    last, new = cache / "last-good", cache / "last-good.new"
+    if new.exists():
+        shutil.rmtree(new)
+    new.mkdir(parents=True)
+    shutil.copy(out_dir / "forecast.json", new / "forecast.json")
+    shutil.copytree(out_dir / "forecast", new / "forecast")
     if last.exists():
         shutil.rmtree(last)
-    last.mkdir(parents=True)
-    shutil.copy(out_dir / "forecast.json", last / "forecast.json")
-    shutil.copytree(out_dir / "forecast", last / "forecast")
+    new.rename(last)
 
 
 def fallback(cache, out_dir, reason, now):
@@ -210,21 +246,23 @@ def build(out_dir, states, engine, cache, now=None, fetch=None, seconds=STEP_SEC
     now = now or datetime.now(timezone.utc)
     out_dir.mkdir(parents=True, exist_ok=True)
     day = now.date().isoformat()
-    ledger = load_ledger(cache, day)
-    if ledger is None:
-        log(f"open-meteo: no call ledger in the cache; this run may send at most {COLD_RUN_CALLS_CAP} calls")
-        cap, ledger = COLD_RUN_CALLS_CAP, {"day": day, "calls": 0.0, "history_tries": 0}
+    ledger = load_ledger(cache, now)
+    cold = ledger is None
+    if cold:
+        log("open-meteo: no call ledger this run can trust, so today's spend is unknown; sending only the forecast "
+            f"(at most {COLD_RUN_CALLS_CAP} calls) and no history today")
+        cap, ledger = COLD_RUN_CALLS_CAP, {"day": day, "calls": 0.0, "history_tries": HISTORY_TRIES_PER_DAY}
     else:
         cap = max(0.0, DAILY_CALLS_CAP - ledger["calls"])
     budget = openmeteo.Budget(per_minute=500, cap=cap, seconds=seconds)
     try:
-        return _build(out_dir, states, engine, cache, now, fetch or {}, budget, ledger)
+        return _build(out_dir, states, engine, cache, now, fetch or {}, budget, ledger, cold)
     finally:
         ledger["calls"] += budget.total
-        save_ledger(cache, ledger)
+        save_ledger(cache, ledger, now)
 
 
-def _build(out_dir, states, engine, cache, now, fetch, budget, ledger):
+def _build(out_dir, states, engine, cache, now, fetch, budget, ledger, cold=False):
     try:
         models = engine_models(engine)
     except Exception as e:
@@ -234,8 +272,17 @@ def _build(out_dir, states, engine, cache, now, fetch, budget, ledger):
     except Exception as e:
         return fallback(cache, out_dir, f"no station list: {e}", now)
     if not sts:
-        write_unavailable(out_dir, f"no stations in {','.join(states)}", now)
-        return "unavailable"
+        return fallback(cache, out_dir, f"no stations in {','.join(states)} to forecast", now)
+
+    need = forecast_weight(sts, models)
+    if cold:
+        # Whatever today spent before this run is unknown: assume all of the daily cap but what this run and the rest
+        # of today's scheduled runs need, so later runs that trust this ledger can't spend it a second time.
+        ledger["calls"] = max(0.0, DAILY_CALLS_CAP - runs_left_today(now) * need)
+    if budget.cap is not None and budget.cap - budget.total < need:
+        # A forecast cut short by the cap would replace a complete last-good one; keep that instead.
+        return fallback(cache, out_dir, f"Open-Meteo call cap for today reached ({budget.cap:.0f} calls left, "
+                                        f"the forecast needs {need:.0f})", now)
 
     # 1. Current forecast.
     get_fc = fetch.get("forecast") or (lambda: openmeteo.fetch_batched(
@@ -245,9 +292,13 @@ def _build(out_dir, states, engine, cache, now, fetch, budget, ledger):
     log(f"open-meteo: forecasts for {len(forecasts)} of {len(sts)} stations")
     if not forecasts:
         return fallback(cache, out_dir, next(iter(failed.values()), "no forecasts"), now)
+    if any(openmeteo.CAP_REACHED in str(why) for why in failed.values()):
+        return fallback(cache, out_dir, f"Open-Meteo call cap for today reached after {len(forecasts)} of "
+                                        f"{len(sts)} forecasts", now)
 
     # 2. Verification history: once per UTC day, then from the cache. Stations whose fetch failed are retried once
-    # more that day; meanwhile (and after that) they use the previous day's history.
+    # more that day; meanwhile (and after that) they use the previous day's history. A run that can't trust the
+    # ledger fetches none (its ledger says the day's tries are used up).
     day = now.date().isoformat()
     history = load_history_cache(cache, day)
     missing = [s for s in sts if s["t"] not in history]
@@ -258,11 +309,15 @@ def _build(out_dir, states, engine, cache, now, fetch, budget, ledger):
             openmeteo.PREVIOUS_RUNS_API, missing, lambda b: openmeteo.history_query(b, models, start, end),
             budget, HISTORY_BATCH, log=log))
         got, _ = get_hist()
-        history.update(scrub(got))
+        # A per-location error object is a failed station for this run: not cached, so it is retried and meanwhile
+        # uses yesterday's history.
+        got = {t: h for t, h in scrub(got).items() if isinstance(h, dict) and not h.get("error")}
+        history.update(got)
         if got:
             save_history_cache(cache, day, history)
     elif missing:
-        log(f"open-meteo: history for {len(missing)} stations already failed {HISTORY_TRIES_PER_DAY}x today")
+        log(f"open-meteo: no history fetch for {len(missing)} stations this run (failed {HISTORY_TRIES_PER_DAY}x today, "
+            "or today's spend is unknown)")
     still = [s["t"] for s in sts if s["t"] not in history]
     if still:
         # Yesterday's history is still a fine record of skill; better than priors alone.
@@ -307,22 +362,66 @@ def _build(out_dir, states, engine, cache, now, fetch, budget, ledger):
     return "ok"
 
 
+def ensure(cache, out_dir, now):
+    """After the forecast step: if it left no readable forecast.json (it was killed before it could write one), write
+    the fallback and return its status. None if forecast.json was already in place."""
+    try:
+        if json.loads((out_dir / "forecast.json").read_text()).get("status") in ("ok", "stale", "unavailable"):
+            return None
+    except Exception:
+        pass
+    out_dir.mkdir(parents=True, exist_ok=True)
+    return fallback(cache, out_dir, "the forecast step did not finish", now)
+
+
+class Stopped(BaseException):
+    """The step was told to stop: its own HARD_SECONDS alarm, or SIGTERM/SIGINT from `timeout` or the runner. A
+    BaseException, so no `except Exception` on the way up swallows it."""
+
+
+def _stop(signum, frame):
+    if signum == signal.SIGALRM:
+        raise Stopped(f"the forecast step ran past its {HARD_SECONDS // 60}-minute limit")
+    raise Stopped(f"the forecast step was stopped ({signal.Signals(signum).name})")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--out", default=str(ROOT / "web" / "public" / "data"))
     p.add_argument("--states", default=",".join(FORECAST_STATES))
     p.add_argument("--engine", default=str(ROOT / "engine" / "target" / "release" / "snow-engine"))
     p.add_argument("--cache", default=str(ROOT / ".cache" / "forecast"))
+    p.add_argument("--ensure", action="store_true",
+                   help="only make sure forecast.json exists (the last good one, or unavailable); sends no request")
     a = p.parse_args()
     out, cache = pathlib.Path(a.out), pathlib.Path(a.cache)
+    if a.ensure:
+        try:
+            status = ensure(cache, out, datetime.now(timezone.utc))
+        except Exception as e:
+            log(f"could not make sure a forecast is published: {type(e).__name__}: {e}")
+            status = "missing"
+        if status:
+            print(f"::warning::The forecast step left no forecast.json; the forecast is {status}.")
+        return
+    handlers = {sig: signal.signal(sig, _stop) for sig in (signal.SIGALRM, signal.SIGTERM, signal.SIGINT)}
+    signal.alarm(HARD_SECONDS)
     try:
         status = build(out, a.states.split(","), pathlib.Path(a.engine), cache)
-    except Exception as e:  # never fail the deploy: anything unexpected still leaves a forecast.json behind
-        log(f"forecast step error: {type(e).__name__}: {e}")
+    except (Exception, Stopped, KeyboardInterrupt) as e:  # never fail the deploy: still leave a forecast.json behind
+        signal.alarm(0)
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, signal.SIG_IGN)  # the fallback takes a moment; let it finish
+        why = str(e) if isinstance(e, Stopped) else f"forecast step error: {type(e).__name__}"
+        log(why if isinstance(e, Stopped) else f"{why}: {e}")
         try:
-            status = fallback(cache, out, f"forecast step error: {type(e).__name__}", datetime.now(timezone.utc))
+            status = fallback(cache, out, why, datetime.now(timezone.utc))
         except Exception:
             status = "unavailable"
+    finally:
+        signal.alarm(0)
+        for sig, handler in handlers.items():
+            signal.signal(sig, handler)
     if status != "ok":
         print(f"::warning::Forecast is {status}; the site deploys without a fresh forecast.")
 

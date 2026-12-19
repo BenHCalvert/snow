@@ -12,6 +12,7 @@ import tempfile
 import unittest
 import zipfile
 from unittest import mock
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(pathlib.Path(__file__).parents[1]))
@@ -79,6 +80,53 @@ class SnotelSkillCli(unittest.TestCase):
         row = next(csv.DictReader(io.StringIO(out.getvalue())))
         self.assertEqual([k for k, v in row.items() if v[:1] in ("=", "+", "-", "@") and not number(v)], [])
         self.assertEqual(row["lon"], "-115.0", "numbers are written as numbers")
+
+    def test_repeated_elements_give_one_column(self):  # SN-2, NM2 output columns
+        with mock.patch.object(self.mod, "get_json", side_effect=nrcs_data):
+            out = io.StringIO()
+            with mock.patch.object(sys, "argv", ["snotel.py", "data", "637:ID:SNTL", "--start", "2026-12-10", "--end",
+                                                 "2026-12-10", "--elements", "snwd, ,SNWD"]), \
+                    contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                self.mod.main()
+        self.assertEqual(out.getvalue().splitlines()[0], "triplet,date,SNWD")
+
+    def test_a_bad_request_is_not_retried(self):  # SN-1
+        calls = []
+
+        def urlopen(req, timeout=None):
+            calls.append(req.full_url)
+            raise HTTPError(req.full_url, 400, "Bad Request", {}, io.BytesIO(b"beginDate is after endDate"))
+        with mock.patch("urllib.request.urlopen", urlopen), mock.patch.object(self.mod.time, "sleep") as slept:
+            with self.assertRaises(HTTPError):
+                self.mod.get_json("https://wcc.sc.egov.usda.gov/x")
+        self.assertEqual((len(calls), slept.call_count), (1, 0))
+
+    def test_errors_are_one_clear_line_and_a_non_zero_exit(self):  # SN-1, T19
+        def bad_request(url):
+            raise HTTPError(url, 400, "Bad Request", {}, io.BytesIO(b"bad\nthing"))
+        for raised, expect in ((bad_request, "HTTP 400 Bad Request: bad thing"),
+                               (URLError("Name or service not known"), "couldn't reach the server")):
+            err = io.StringIO()
+            with self.subTest(expect=expect), mock.patch.object(self.mod, "get_json", side_effect=raised), \
+                    mock.patch.object(sys, "argv", ["snotel.py", "data", "637:ID:SNTL", "--start", "2026-12-01",
+                                                    "--end", "2026-12-02"]), \
+                    contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+                with self.assertRaises(SystemExit) as cm:
+                    self.mod.main()
+                self.assertEqual(cm.exception.code, 1)
+                self.assertIn(expect, err.getvalue())
+                self.assertNotIn("Traceback", err.getvalue())
+
+    def test_start_after_end_is_a_usage_error_without_a_request(self):  # SN-1
+        err = io.StringIO()
+        with mock.patch.object(self.mod, "get_json") as get, \
+                mock.patch.object(sys, "argv", ["snotel.py", "data", "637:ID:SNTL", "--start", "2026-12-10", "--end",
+                                                "2026-12-01"]), contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as cm:
+                self.mod.main()
+        self.assertNotEqual(cm.exception.code, 0)
+        self.assertIn("is after --end", err.getvalue())
+        get.assert_not_called()
 
     def test_packaged_skill_matches_the_source(self):
         """dist/snotel-data.skill is the zipped skill folder; it must ship the current files."""

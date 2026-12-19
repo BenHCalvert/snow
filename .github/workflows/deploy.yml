@@ -88,12 +88,14 @@ jobs:
           key: forecast-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: forecast-
 
-      # The script has its own 10-minute deadline and falls back to the last good forecast; the step timeout and
-      # continue-on-error are a backstop so nothing in it can fail the deploy.
+      # The script sends no upstream request after 10 minutes and stops itself at 14, falling back to the last good
+      # forecast. `timeout` stops it (SIGTERM, which also falls back) at 15 minutes and kills it 30 s later, so it is
+      # gone before the cache is saved. The step timeout and continue-on-error are a backstop so nothing in it can
+      # fail the deploy.
       - name: Build forecast (never fails the deploy)
         timeout-minutes: 20
         continue-on-error: true
-        run: python pipeline/build_forecast.py
+        run: timeout --kill-after=30s 15m python pipeline/build_forecast.py
 
       - name: Save forecast cache
         if: always() && steps.forecast-cache.outcome == 'success'
@@ -101,6 +103,12 @@ jobs:
         with:
           path: .cache/forecast
           key: forecast-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # If the forecast step was killed before it wrote forecast.json, republish the last good forecast (under a day
+      # old) or write "unavailable", so the site never deploys without one. Sends no request.
+      - name: Make sure a forecast is published
+        if: always()
+        run: python pipeline/build_forecast.py --ensure
 
       - name: Build site
         working-directory: web
