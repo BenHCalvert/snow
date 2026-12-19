@@ -48,6 +48,9 @@ fn run(args: &[String]) -> Result<(), String> {
             let out = PathBuf::from(out);
             let raw = fs::read_to_string(&input).map_err(|e| format!("{input}: {e}"))?;
             let parsed = parse_input(&raw).map_err(|e| format!("{input}: {e}"))?;
+            if !parsed.ignored_keys.is_empty() {
+                eprintln!("  warning: ignored input keys the engine doesn't read: {}", parsed.ignored_keys.join(", "));
+            }
             let (index, details) = build(&parsed)?;
             let dir = out.join("forecast");
             fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
