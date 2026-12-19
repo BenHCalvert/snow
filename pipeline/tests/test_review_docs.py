@@ -1,6 +1,6 @@
 """The docs follow the code (review packet gates G-D1 to G-D4, spec claims C1, C17, C18, C22, C37, C46, C48, C53, C56;
-interim rulings Q1-Q4, Q9, Q10, Q15 in docs/review-packet/whole-app/specs.md; the loop-2 budget and
-failure-mode fixes, UGC2-1 to UGC2-3, SRE2-1, SRE2-2).
+interim rulings Q1-Q4, Q9, Q10, Q15 in docs/review-packet/whole-app/specs.md; loop-2 findings SA2-8 to SA2-10 and the
+loop-2 budget and failure-mode fixes, UGC2-1 to UGC2-3, SRE2-1, SRE2-2).
 
 Each test reads README.md, docs/DECISIONS.md, docs/PRODUCT.md (and one footer string in web/src/App.tsx) and checks
 a number or rule they state against the code that implements it, so a change to either side that makes them disagree
@@ -252,6 +252,48 @@ class DocsFollowTheCode(unittest.TestCase):
                       f"{wind} mph or gusts of at least {gust} mph", flat(decision(15)))
         self.assertIn("Wind loading thresholds see the values before rounding",
                       flat((ROOT / "engine/src/blend.rs").read_text()))
+
+    # SA2-9, loop-2 rounding ruling: Powder, like Wind loading, is called on the values before rounding.
+    def test_sa2_9_powder_rule_says_before_rounding(self):
+        inches = rust_const("engine/src/calls.rs", "POWDER_IN")
+        high = rust_const("engine/src/calls.rs", "POWDER_MAX_F")
+        self.assertIn(f'Powder means {num(inches)}" or more of new snow that day with a high at or below {num(high)}°F, '
+                      "before rounding", flat(README))
+        src = (ROOT / "engine/src/blend.rs").read_text()
+        inputs = re.search(r"inputs\.push\(DayInput \{(.*?)\}\);", src, re.S)
+        self.assertIsNotNone(inputs, "precondition: found the calls' input in blend.rs")
+        self.assertNotIn("round", inputs.group(1), "the calls see unrounded snow and temperatures")
+        self.assertIn("tmax: tmax.map(f64::round)", src, "precondition: the published high is whole degrees")
+
+    # SA2-8: the native engine and its tests build on Rust 1.80; the WASM build needs what wasm-bindgen needs.
+    def test_sa2_8_rust_versions_in_readme(self):
+        lock = (ROOT / "engine/Cargo.lock").read_text()
+        wbg = re.search(r'name = "wasm-bindgen"\nversion = "([^"]+)"', lock).group(1)
+        self.assertIn(f"Rust 1.80+ for the native engine and its tests; the WebAssembly build needs 1.81, because "
+                      f"wasm-bindgen {wbg} does", flat(README))
+        newer = [str(p.relative_to(ROOT)) for p in (ROOT / "engine").rglob("*.rs")
+                 if "target" not in p.parts and "is_none_or" in p.read_text()]
+        self.assertEqual(newer, [], "Option::is_none_or needs Rust 1.82")
+        # Where cargo has the crate's source, check its declared minimum too.
+        for manifest in pathlib.Path.home().glob(f".cargo/registry/src/*/wasm-bindgen-{wbg}/Cargo.toml"):
+            self.assertIn('rust-version = "1.81"', manifest.read_text(), str(manifest))
+
+    # SA2-10: the snapshot's age as README and DECISIONS #1 state it (GitHub runs scheduled jobs late).
+    def test_sa2_10_snapshot_age_is_stated_the_same_way(self):
+        self.assertNotIn("up to 3 hours old", flat(DECISIONS))
+        self.assertIn("GitHub often runs scheduled jobs late, so the snapshot can be many hours old", flat(decision(1)))
+        self.assertIn("GitHub often runs scheduled jobs late, so the snapshot can be many hours old", flat(README))
+
+    # SA2-10: every `metric=` the docs name is one the site accepts, and the roadmap's smoothing is live.ts's.
+    def test_sa2_10_metric_keys_in_docs_exist(self):
+        types = (ROOT / "web/src/types.ts").read_text()
+        keys = re.findall(r'"(\w+)"', re.search(r"export type MetricKey = ([^;]+);", types).group(1))
+        self.assertIn("dDepth24", keys, "precondition: parsed MetricKey")
+        named = {(p, k) for p, text in DOCS.items() for k in re.findall(r"metric=(\w+)", text)}
+        self.assertGreaterEqual(len(named), 3)
+        self.assertEqual({(p, k) for p, k in named if k not in keys}, set())
+        smooth = int(re.search(r"const SMOOTH_HOURS = (\d+);", (ROOT / "web/src/live.ts").read_text()).group(1))
+        self.assertIn(f"each end a {smooth}-hour median", flat(PRODUCT))
 
     # Q10 ruling: decisions #3 and #9 are historical, not spec.
     def test_q10_superseded_decisions_are_marked(self):

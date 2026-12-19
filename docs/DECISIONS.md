@@ -7,7 +7,8 @@ Short records of product and technical decisions: what we chose, what we gave up
 ### 1. Static site + scheduled data job, no backend
 **Context:** The data changes hourly at most, and every user sees the same data.
 **Decision:** A GitHub Action fetches NRCS data every 3 hours and writes JSON files. The site is static (GitHub Pages).
-**Trade-offs:** Data can be up to 3 hours old, and per-user queries aren't possible. In exchange, hosting costs $0,
+**Trade-offs:** GitHub often runs scheduled jobs late, so the snapshot can be many hours old (the page tops it up with
+live readings; see the note below), and per-user queries aren't possible. In exchange, hosting costs $0,
 nothing needs to stay up, pages load fast, and the snapshot of all ~840 stations is fetched once every 3 hours, not
 once per visitor.
 **Note (Dec 2026):** the page now also tops up the snapshot with live hourly readings fetched in the browser (see #9).

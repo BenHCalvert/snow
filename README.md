@@ -81,8 +81,8 @@ natively in the scheduled job, and as WebAssembly in the browser.
    so a wide range means low confidence. A model that doesn't cover a day (HRRR past about two days, RRFS past three,
    GFS while it copies HRRR) gets no weight that day, and the page says "not used" rather than showing a share. Each
    day gets a plain call: Powder, Dense, Rain risk, Crust risk, Stayed cold, Light snow, or No new snow. Powder means
-   4" or more of new snow that day with a high at or below 31°F. None of it is an avalanche rating
-   ([decision #8](docs/DECISIONS.md)).
+   4" or more of new snow that day with a high at or below 31°F, before rounding (the page shows the high in whole
+   degrees, so a 31° day can still be Dense). None of it is an avalanche rating ([decision #8](docs/DECISIONS.md)).
 6. **Wind.** Peak sustained wind, peak gust, and a prevailing direction (a circular mean, so 350° and 10° average to
    north) are blended with the same weights and models as the snow. A day with at least 2" of new snow (that day or
    the day before) and a peak sustained wind of at least 15 mph or gusts of at least 30 mph, before rounding, gets a
@@ -115,7 +115,8 @@ python3 -m unittest discover -s pipeline/tests # pipeline tests
 cd web && npm test                             # front-end tests (live hourly data, forecast helpers)
 ```
 
-The forecast engine (Rust 1.80+):
+The forecast engine (Rust 1.80+ for the native engine and its tests; the WebAssembly build needs 1.81, because
+wasm-bindgen 0.2.130 does):
 
 ```bash
 cd engine && cargo test                         # engine unit + end-to-end tests
