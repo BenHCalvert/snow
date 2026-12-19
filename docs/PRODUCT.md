@@ -36,11 +36,11 @@ don't account for *where the user is* or *how far they're willing to drive*.
 
 ## V1 scope (shipped)
 
-- Map + ranked list of SNOTEL sites within **1–8 hours' drive** of 15 mountain-west hub cities
+- Map + ranked list of SNOTEL sites within **1–8 hours' drive** of 18 mountain-west hub cities
 - Color/rank by **snow depth**, **3-day depth change**, or **% of median SWE**
 - Site detail: current stats + season SWE chart (this season vs. last season vs. 1991–2020 median)
 - Shareable URLs (`?from=boise&hours=3&metric=pctMed`)
-- Stale-data flagging (sites that haven't reported in 2+ days fade out)
+- Stale-data flagging (sites that haven't reported in more than 2 days fade out)
 - Mobile layout (map on top, list below)
 - Data refreshes every 3 hours, with no backend server
 
@@ -62,7 +62,7 @@ don't account for *where the user is* or *how far they're willing to drive*.
 | North star | Weekly users who open a site detail (= used it to make a decision) | Baseline, then grow |
 | Activation | % of sessions that change hub or drive time (= personalized) | > 50% |
 | Engagement | Shared URLs opened (`?site=` present on landing) | Tracked |
-| Quality | % of stations reporting within 48 h | > 95% (shown in `meta.json`) |
+| Quality | % of stations reporting in the last 2 days (not stale) | > 95% (shown in `meta.json`) |
 | Reliability | Successful scheduled data refreshes | > 98% |
 | Forecast accuracy | Blended next-day precipitation error (MAE, wet days), walk-forward over the last 60 days, all forecast stations (`skill` in `forecast.json`), vs. the best single model in hindsight | Beat it. Baseline (Dec 2026): blend 0.245", best model (AIFS) 0.234", so 5% behind; track monthly |
 

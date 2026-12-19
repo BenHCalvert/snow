@@ -42,7 +42,7 @@ This project is a case study in going from a personal pain point to a scoped, sh
 ```
 NRCS AWDB API ──(every 3 h, GitHub Actions)──▶ pipeline/build_data.py ──▶ static JSON ──▶ React + MapLibre site (GitHub Pages)
 NRCS AWDB API ──(hourly values, fetched in the browser on open and on Refresh)──────────────▲
-OSRM router ──(one-time)──▶ pipeline/build_drive_times.py ──▶ drive times from 15 hub cities (committed)
+OSRM router ──(one-time)──▶ pipeline/build_drive_times.py ──▶ drive times from 18 hub cities (committed)
 
 Open-Meteo (8 models: forecast + past runs) ─┐
 NRCS AWDB (observed precip, temps) ──────────┴─(every 3 h)─▶ pipeline/build_forecast.py ─▶ snow-engine (Rust CLI) ─▶ forecast JSON
@@ -53,7 +53,7 @@ Open-Meteo (latest run, on Refresh) ─▶ snow-engine (same Rust code, compiled
   GitHub often runs scheduled jobs late, so the snapshot can be many hours old; the browser fills the gap by pulling
   hourly depth and SWE for the stations in range straight from the NRCS API (which allows cross-origin requests).
   That is also where the "New snow (24 hr)" metric comes from.
-- **Drive times are precomputed** from 15 mountain-west cities, so the live site never depends on a routing service.
+- **Drive times are precomputed** from 18 mountain-west cities, so the live site never depends on a routing service.
 - **Data quality is handled explicitly:** stale stations fade out, sensor noise is explained in the UI, and the metric
   logic is unit-tested (`pipeline/tests`).
 
@@ -67,8 +67,9 @@ natively in the scheduled job, and as WebAssembly in the browser.
 1. **Eight models, one station at a time.** Hourly precipitation, temperature, and 10 m wind from HRRR, RRFS, NBM,
    ECMWF IFS, ECMWF AIFS, GFS, ICON, and GEM via [Open-Meteo](https://open-meteo.com/), downscaled to each station's
    elevation.
-2. **Snow from water.** Each hour's precipitation becomes snow with a temperature-based snow ratio (8:1 near freezing,
-   up to 13:1 when cold, rain above 35°F). The ratio is deliberately conservative: SNOTEL measures settled snow.
+2. **Snow from water.** Each hour's precipitation is all snow at or below 32°F, all rain at or above 35°F, and a mix
+   in between. The snow gets a temperature-based snow ratio: 8:1 near freezing, rising to 13:1 when cold (12°F and
+   below). The ratio is deliberately conservative: SNOTEL measures settled snow.
 3. **Grade every model against the gauge.** The Previous Runs API gives what each model forecast 1 to 5 days ahead;
    SNOTEL's precipitation gauge gives what fell. Over a rolling 60 days the engine computes, per station, model, and
    lead day, the typical miss on wet days and the wet/dry bias.
@@ -79,13 +80,15 @@ natively in the scheduled job, and as WebAssembly in the browser.
 5. **Blend with a range.** The forecast is the weighted mean; the range is the models' weighted 20th-80th percentile,
    so a wide range means low confidence. A model that doesn't cover a day (HRRR past about two days, RRFS past three,
    GFS while it copies HRRR) gets no weight that day, and the page says "not used" rather than showing a share. Each
-   day gets a plain call: Powder, Dense, Rain risk, Crust risk, Stayed cold. None of it is an avalanche rating
+   day gets a plain call: Powder, Dense, Rain risk, Crust risk, Stayed cold, Light snow, or No new snow. Powder means
+   4" or more of new snow that day with a high at or below 31°F. None of it is an avalanche rating
    ([decision #8](docs/DECISIONS.md)).
 6. **Wind.** Peak sustained wind, peak gust, and a prevailing direction (a circular mean, so 350° and 10° average to
-   north) are blended with the same weights. Days with at least 2" of new snow and strong wind get a "Wind loading"
-   badge: context that drifting is likely on lee slopes, shown beside a link to the avalanche center, never a rating
-   ([decision #15](docs/DECISIONS.md)). Model wind 10 m above a grid point is a rough stand-in for ridgetop wind, and
-   wind isn't graded against observations yet.
+   north) are blended with the same weights and models as the snow. A day with at least 2" of new snow (that day or
+   the day before) and a peak sustained wind of at least 15 mph or gusts of at least 30 mph, before rounding, gets a
+   "Wind loading" badge: context that drifting is likely on lee slopes, shown beside a link to the avalanche center,
+   never a rating ([decision #15](docs/DECISIONS.md)). Model wind 10 m above a grid point is a rough stand-in for
+   ridgetop wind, and wind isn't graded against observations yet.
 7. **Honest scorecard.** A walk-forward test re-blends each past day using only what was known before it, and compares
    the blend's next-day miss with each single model's and with weighting variants (`skill` in `forecast.json`). First
    result, 87 Idaho stations, Oct-Dec 2026: the blend's typical next-day miss was 0.245", vs 0.247" for picking each
@@ -95,7 +98,9 @@ In the browser, Refresh pulls the latest model run for the open station from Ope
 published weights in WebAssembly, so the detail view is current even when the scheduled job runs late. You can also
 turn models off to see how the blend moves. If the engine or Open-Meteo is unavailable, the page shows the published
 forecast, and a failed fetch in the scheduled job republishes the last good forecast (under a day old) or marks the
-forecast unavailable without failing the deploy.
+forecast unavailable without failing the deploy. The forecast step sends no new request after 10 minutes and caps
+its Open-Meteo calls per day, so a slow or rate-limited upstream can't hold up the site
+([decision #10](docs/DECISIONS.md)).
 
 ## Run it locally
 
@@ -122,6 +127,12 @@ cd web && npm run build:engine                  # writes web/public/engine/
 `SNOW_WRITE_FIXTURES=1 cargo test` (in `engine/`) regenerates the front end's test fixtures from real engine output.
 
 Tip: `python3 pipeline/build_data.py --states ID,OR` builds a smaller dataset in under a minute.
+
+## Deploys and rollback
+
+Every push to `main` and every scheduled run rebuilds the data and deploys the site. To roll back a bad change,
+revert it on `main`: the push runs the workflow and redeploys. You can also run the workflow by hand from the Actions
+tab. There's no faster path today: a rollback takes as long as a normal run, because each deploy rebuilds the data.
 
 ## Repo layout
 

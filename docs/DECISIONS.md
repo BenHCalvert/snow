@@ -8,19 +8,24 @@ Short records of product and technical decisions: what we chose, what we gave up
 **Context:** The data changes hourly at most, and every user sees the same data.
 **Decision:** A GitHub Action fetches NRCS data every 3 hours and writes JSON files. The site is static (GitHub Pages).
 **Trade-offs:** Data can be up to 3 hours old, and per-user queries aren't possible. In exchange, hosting costs $0,
-nothing needs to stay up, pages load fast, and NRCS sees one request batch every 3 hours instead of one per visitor.
+nothing needs to stay up, pages load fast, and the snapshot of all ~840 stations is fetched once every 3 hours, not
+once per visitor.
+**Note (Dec 2026):** the page now also tops up the snapshot with live hourly readings fetched in the browser (see #9).
+Each visit sends NRCS one small request per 40 stations in range, on open, when the range takes in new stations,
+and on Refresh (which skips stations fetched in the last minute).
 **Revisit when:** we need per-user features (alerts, accounts).
 
-### 2. Drive times from 15 hub cities instead of the user's location
+### 2. Drive times from 18 hub cities instead of the user's location
 **Context:** Real drive times need a routing engine. The free OSRM demo server is rate-limited and not meant for
 production traffic, and paid routing APIs cost money per request.
-**Decision:** Precompute drive times from 15 mountain-west hubs to every station within 8 hours, and commit the result.
+**Decision:** Precompute drive times from 18 mountain-west hubs to every station within 8 hours, and commit the result.
 **Trade-offs:** Users outside a hub are approximated (Eagle uses Boise). This covers most of the population
 that skis in the region, at zero ongoing cost.
 **Revisit when:** analytics show many users far from hubs, or users request it. Option: precomputed isochrone
 grid, or a small paid routing tier.
 
 ### 3. Three metrics, not ten
+*Superseded: the site now ranks by five metrics (adding new snow in 24 hours and forecast snow); see #9 and #10.*
 **Context:** NRCS publishes dozens of elements (SWE, depth, density, precipitation, soil moisture…).
 **Decision:** Offer only snow depth, 3-day depth change, and % of median SWE. They map directly to the three jobs to be done.
 **Trade-offs:** Power users lose detail. They get a link to the NRCS station page.
@@ -34,7 +39,7 @@ grid, or a small paid routing tier.
 
 ### 5. Show stale stations faded, don't hide them
 **Context:** A few stations stop reporting at any given time.
-**Decision:** Fade stations that haven't reported in 2+ days, and label them "stale" in the list.
+**Decision:** Fade stations that haven't reported in more than 2 days, and label them "stale" in the list.
 **Trade-offs:** Slight visual noise. But hiding them would make users think a site doesn't exist, and silently
 showing old data would mislead them.
 
@@ -59,6 +64,8 @@ In exchange, we don't put out a misleading safety claim, and we respect the fore
 and conversations with avalanche centers.
 
 ### 9. Phase 1 adds hourly data to the pipeline
+*Superseded: hourly depth and SWE shipped in the browser instead (`web/src/live.ts`), for the stations in range; the
+freeze/thaw flag isn't built yet.*
 **Context:** 72-hour new snow and the freeze/thaw flag both need hourly SNOTEL data. V1 fetches daily data only.
 **Decision (planned):** Fetch the last 96 hours of hourly SNWD, WTEQ, and TOBS for all stations in the scheduled job,
 and compute the metrics in `pipeline/metrics.py` with unit tests (sensor-jitter smoothing, missing hours).
@@ -76,6 +83,14 @@ Blend them with weights earned by each model's record at that station, and show 
 is a free tier with rate limits and a CC BY 4.0 attribution requirement, which the UI and README carry. We lose the NWS's
 human forecaster edits. In exchange: model spread is a real confidence signal, every model is graded where it matters,
 and the same request works for any station in the West.
+**Call budget (as built):** Open-Meteo counts a request with many variables or days as several calls. For Idaho's 87
+stations the forecast is about 350 calls a run, 8 runs a day (~2,800), and the verification history about 1,850 calls
+once a day (#12), so a normal day is about 4,600 calls, under the free tier's 10,000. The Action's forecast cache keeps
+a ledger of the day's calls, and runs stop at 8,000 a day. A run that finds no cache can't know the day's spend, so it
+may send at most 1,200 calls: even 8 such runs stay under 10,000. The cache is saved right after the forecast step,
+even when a later step fails. The step sends no new request after 10 minutes, and a daily or hourly limit from
+Open-Meteo stops the run's requests at once. If no forecasts came back, the last good forecast (under a day old) is republished, or the
+forecast is marked unavailable. Either way the site still deploys.
 **Revisit when:** Open-Meteo's free tier no longer fits (paid API, or self-hosting its open-source server), or users ask
 for NWS text forecasts and hazards alongside.
 
@@ -87,8 +102,9 @@ TypeScript, would drift.
 code compiled to WebAssembly, lazily, only when a forecast panel opens. A test checks that the WASM build reproduces the
 native output exactly.
 **Trade-offs:** A third toolchain (Rust, wasm-bindgen) in a repo that was Python and TypeScript, and a slower first CI build
-(cached after). The WASM file is about 335 KB before compression, fetched only when a forecast panel opens. If it fails
-to load, the page shows the published forecast. Python stays the fetcher, standard library only.
+(cached after). The WASM file is about 233 KB before compression (about 88 KB gzipped), fetched only when a forecast
+panel opens. If it fails to load, the page shows the published forecast. Python stays the fetcher, standard library
+only.
 **Revisit when:** the browser side needs nothing beyond what the published JSON holds, at which point the WASM build could
 go and the engine stays a CLI.
 
@@ -110,8 +126,8 @@ the gauge. In exchange: no database, no commits, $0, and a bad day of data can't
 tier is about 10,000 a day.
 **Decision:** Forecast the ~85 Idaho stations first, where I ski and can check the output against what I see. The state
 list is one setting (`FORECAST_STATES` in `pipeline/build_forecast.py`).
-**Trade-offs:** The "Forecast snow" ranking is blank outside Idaho, and the UI says so. About 3,000 calls a day leaves
-room to grow.
+**Trade-offs:** The "Forecast snow" ranking is blank outside Idaho, and the UI says so. About 4,600 calls a day (see
+#10) leaves room to grow, at about 53 calls a day per added station.
 **Revisit when:** the forecast holds up through a few Idaho storms. Next: Oregon, Montana, Wyoming, Utah, then the rest,
 checking the call budget at each step.
 
@@ -142,7 +158,8 @@ it sits beside the ski call, the copy says "likely drifting on lee slopes, check
 links there. It never combines into anything that looks like a danger rating.
 **Trade-offs:** Model wind 10 m above a 3-25 km grid point under-reads ridgetops and misses terrain channeling, so the
 thresholds are modest and the UI says so. Wind isn't verified: the SNOTEL station sits in a sheltered clearing, and
-most don't measure wind, so there is no fair gauge to grade against. It costs about 2.5x the Open-Meteo calls of
-the precipitation-only request (~2,800 a day for Idaho), still well inside the free tier.
+most don't measure wind, so there is no fair gauge to grade against. It makes the forecast request cost about 2.5x
+the calls of a precipitation-only one (~2,800 a day for Idaho, out of ~4,600 in all; see #10), still inside the free
+tier.
 **Revisit when:** a ridgetop wind source (RAWS or avalanche-center weather stations) can grade the models, or users
 say the badge fires too often or too rarely.
