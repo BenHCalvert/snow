@@ -12,8 +12,10 @@ then `snow-engine build` grades every model against SNOTEL, weights and blends t
 forecast.json + forecast/<id>_<state>.json.
 
 Never fails the deploy. If Open-Meteo or the engine fails, it republishes the last good forecast (if under a
-day old) marked stale, or writes forecast.json with status "unavailable". The whole step is held to STEP_SECONDS
-so a slow or limiting upstream can't run the job into its timeout.
+day old) marked stale, or writes forecast.json with status "unavailable". No upstream request runs past STEP_SECONDS,
+so a slow or limiting upstream can't run the job into its timeout, and the whole step (engine included) stops itself
+at HARD_SECONDS, or when told to stop (SIGTERM, SIGINT), and still falls back. `--ensure`, run by the workflow after
+this step, does the same fallback if the step was killed before it wrote anything.
 
 Budget for ~87 Idaho stations: the forecast is ~350 Open-Meteo calls a run (~2,800 a day at 8 runs). Verification
 history (precipitation and temperature only; wind isn't verified yet) is about 21 calls per station, so it is fetched
@@ -29,6 +31,7 @@ import json
 import math
 import pathlib
 import shutil
+import signal
 import subprocess
 import sys
 from datetime import datetime, timedelta, timezone
@@ -46,7 +49,8 @@ WINDOW_DAYS = 60
 FORECAST_BATCH = 20  # ~4 calls per station (precip, temperature, 3 wind variables x 8 models)
 HISTORY_BATCH = 5  # ~21 calls per station
 MAX_STALE_HOURS = 24
-STEP_SECONDS = 10 * 60  # no upstream request starts after this; the job's limit is 45 min for every step
+STEP_SECONDS = 10 * 60  # no upstream request starts or runs past this; the job's limit is 45 min for every step
+HARD_SECONDS = 14 * 60  # the whole step stops and falls back by then (deploy.yml stops it at 15 min, the step at 20)
 ENGINE_SECONDS = (60, 600)  # the engine gets what is left of STEP_SECONDS, within these bounds (it takes ~3 s)
 DAILY_CALLS_CAP = 8_000  # Open-Meteo calls per UTC day across runs; the free tier is 10,000
 COLD_RUN_CALLS_CAP = 1_200  # a run without the cache can't know today's spend: 8 such runs still stay under 10,000
@@ -177,12 +181,16 @@ def publish_last_good(cache, out_dir, reason, now):
 
 
 def save_last_good(cache, out_dir):
-    last = cache / "last-good"
+    """Copied aside first and then swapped in, so a step stopped part-way never leaves a half-copied last-good."""
+    last, new = cache / "last-good", cache / "last-good.new"
+    if new.exists():
+        shutil.rmtree(new)
+    new.mkdir(parents=True)
+    shutil.copy(out_dir / "forecast.json", new / "forecast.json")
+    shutil.copytree(out_dir / "forecast", new / "forecast")
     if last.exists():
         shutil.rmtree(last)
-    last.mkdir(parents=True)
-    shutil.copy(out_dir / "forecast.json", last / "forecast.json")
-    shutil.copytree(out_dir / "forecast", last / "forecast")
+    new.rename(last)
 
 
 def fallback(cache, out_dir, reason, now):
@@ -234,8 +242,7 @@ def _build(out_dir, states, engine, cache, now, fetch, budget, ledger):
     except Exception as e:
         return fallback(cache, out_dir, f"no station list: {e}", now)
     if not sts:
-        write_unavailable(out_dir, f"no stations in {','.join(states)}", now)
-        return "unavailable"
+        return fallback(cache, out_dir, f"no stations in {','.join(states)} to forecast", now)
 
     # 1. Current forecast.
     get_fc = fetch.get("forecast") or (lambda: openmeteo.fetch_batched(
@@ -307,22 +314,65 @@ def _build(out_dir, states, engine, cache, now, fetch, budget, ledger):
     return "ok"
 
 
+def ensure(cache, out_dir, now):
+    """After the forecast step: if it left no readable forecast.json (it was killed before it could write one), write
+    the fallback. Returns the status found or written."""
+    try:
+        status = json.loads((out_dir / "forecast.json").read_text()).get("status")
+        if status in ("ok", "stale", "unavailable"):
+            return status
+    except Exception:
+        pass
+    out_dir.mkdir(parents=True, exist_ok=True)
+    return fallback(cache, out_dir, "the forecast step did not finish", now)
+
+
+class Stopped(BaseException):
+    """The step was told to stop: its own HARD_SECONDS alarm, or SIGTERM/SIGINT from `timeout` or the runner. A
+    BaseException, so no `except Exception` on the way up swallows it."""
+
+
+def _stop(signum, frame):
+    if signum == signal.SIGALRM:
+        raise Stopped(f"the forecast step ran past its {HARD_SECONDS // 60}-minute limit")
+    raise Stopped(f"the forecast step was stopped ({signal.Signals(signum).name})")
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--out", default=str(ROOT / "web" / "public" / "data"))
     p.add_argument("--states", default=",".join(FORECAST_STATES))
     p.add_argument("--engine", default=str(ROOT / "engine" / "target" / "release" / "snow-engine"))
     p.add_argument("--cache", default=str(ROOT / ".cache" / "forecast"))
+    p.add_argument("--ensure", action="store_true",
+                   help="only make sure forecast.json exists (the last good one, or unavailable); sends no request")
     a = p.parse_args()
     out, cache = pathlib.Path(a.out), pathlib.Path(a.cache)
+    if a.ensure:
+        try:
+            status = ensure(cache, out, datetime.now(timezone.utc))
+        except Exception as e:
+            log(f"could not make sure a forecast is published: {type(e).__name__}: {e}")
+            status = "missing"
+        if status != "ok":
+            print(f"::warning::Forecast is {status}; the site deploys without a fresh forecast.")
+        return
+    for sig in (signal.SIGALRM, signal.SIGTERM, signal.SIGINT):
+        signal.signal(sig, _stop)
+    signal.alarm(HARD_SECONDS)
     try:
         status = build(out, a.states.split(","), pathlib.Path(a.engine), cache)
-    except Exception as e:  # never fail the deploy: anything unexpected still leaves a forecast.json behind
-        log(f"forecast step error: {type(e).__name__}: {e}")
+    except (Exception, Stopped, KeyboardInterrupt) as e:  # never fail the deploy: still leave a forecast.json behind
+        signal.alarm(0)
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(sig, signal.SIG_IGN)  # the fallback takes a moment; let it finish
+        why = str(e) if isinstance(e, Stopped) else f"forecast step error: {type(e).__name__}"
+        log(f"{why}: {e}" if not isinstance(e, Stopped) else why)
         try:
-            status = fallback(cache, out, f"forecast step error: {type(e).__name__}", datetime.now(timezone.utc))
+            status = fallback(cache, out, why, datetime.now(timezone.utc))
         except Exception:
             status = "unavailable"
+    signal.alarm(0)
     if status != "ok":
         print(f"::warning::Forecast is {status}; the site deploys without a fresh forecast.")
 

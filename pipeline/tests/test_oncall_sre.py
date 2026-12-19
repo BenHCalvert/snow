@@ -8,12 +8,17 @@ it is stopped from outside.
 No network: local sockets that trickle the status line or headers, and the fake engine in tests/fixtures. Every test
 uses deadlines of a few seconds, so the file runs in well under a minute.
 """
+import json
+import os
 import pathlib
+import signal
 import socket
+import subprocess
 import sys
 import threading
 import time
 import unittest
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 HERE = pathlib.Path(__file__).parent
@@ -22,7 +27,7 @@ sys.path.insert(0, str(HERE))
 import build_forecast as bf  # noqa: E402
 import openmeteo as om  # noqa: E402
 import snotel_api  # noqa: E402
-from test_failure_modes import FAKE_ENGINE, NOW, Base, FakeEngine, idaho  # noqa: E402
+from test_failure_modes import FAKE_ENGINE, NOW, Base, FakeEngine, idaho, stamp  # noqa: E402
 
 
 class SlowServer:
@@ -140,6 +145,93 @@ class ForecastStepWallTime(Base):
             took = time.monotonic() - t0
         self.assertEqual(status, "unavailable")
         self.assertLess(took, 6, f"build(seconds=2) took {took:.1f} s against a header-trickling Open-Meteo")
+
+
+class StepStoppedFromOutside(Base):
+    """SRE2-2: the step always leaves a forecast.json (last good if fresh) before "Save forecast cache" and "Build site"
+    run: its own hard deadline fires first, a stop signal still falls back, and the workflow's ensure step covers a
+    process that was killed outright."""
+
+    def setUp(self):
+        super().setUp()
+        sts = idaho(3)
+        self.stations(sts)
+        self.seed_last_good(stamp(datetime.now(timezone.utc) - timedelta(hours=3)), [s["t"] for s in sts])
+
+    def start_step(self, hard_seconds, step_seconds=60, extra=()):
+        """build_forecast.main() in its own process, with Open-Meteo trickling its headers far past every deadline."""
+        srv = SlowServer("header_trickle", total=40)
+        self.addCleanup(srv.close)
+        py = self.dir / "step.py"
+        py.write_text(f"import sys; sys.path.insert(0, {str(HERE.parent)!r}); import openmeteo as om; "
+                      f"om.FORECAST_API = {srv.url!r}; import build_forecast as bf; "
+                      f"bf.STEP_SECONDS = {step_seconds}; bf.HARD_SECONDS = {hard_seconds}; "
+                      f"sys.argv = ['build_forecast.py', '--out', {str(self.out)!r}, '--cache', {str(self.cache)!r}, "
+                      f"'--engine', {str(FAKE_ENGINE)!r}, *{list(extra)!r}]; bf.main()\n")
+        proc = subprocess.Popen([sys.executable, str(py)], env={**os.environ, "FAKE_ENGINE_MODE": "ok"},
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        return proc
+
+    def test_hard_deadline_falls_back_to_last_good(self):
+        t0 = time.monotonic()
+        proc = self.start_step(hard_seconds=2)
+        out, err = proc.communicate(timeout=20)
+        took = time.monotonic() - t0
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertLess(took, 8, f"a 2 s hard deadline let the step run {took:.1f} s")
+        self.assertEqual(self.index()["status"], "stale", err)
+        self.assertIn("::warning::Forecast is stale", out)
+
+    def test_stop_signal_falls_back_to_last_good(self):
+        """What `timeout` (in deploy.yml) or the runner sends when the step runs too long."""
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            with self.subTest(signal=sig.name):
+                (self.out / "forecast.json").unlink(missing_ok=True)
+                proc = self.start_step(hard_seconds=600)
+                time.sleep(1.5)  # stuck in the header read
+                proc.send_signal(sig)
+                out, err = proc.communicate(timeout=10)
+                self.assertEqual(self.index()["status"], "stale", err)
+
+    def test_ensure_republishes_last_good_when_the_step_left_nothing(self):
+        bf.ensure(self.cache, self.out, datetime.now(timezone.utc))
+        self.assertEqual(self.index()["status"], "stale")
+        self.assertTrue(any((self.out / "forecast").iterdir()), "detail files come back from last-good")
+
+    def test_ensure_leaves_a_finished_forecast_alone(self):
+        (self.out / "forecast.json").write_text(json.dumps({"status": "ok", "built": "x", "sites": {}}))
+        bf.ensure(self.cache, self.out, datetime.now(timezone.utc))
+        self.assertEqual(self.index()["status"], "ok")
+
+    def test_ensure_replaces_a_half_written_forecast(self):
+        (self.out / "forecast.json").write_text('{"status": "ok", "sit')
+        bf.ensure(self.cache, self.out, datetime.now(timezone.utc))
+        self.assertEqual(self.index()["status"], "stale")
+
+    def test_ensure_from_the_command_line(self):
+        r = subprocess.run([sys.executable, str(HERE.parent / "build_forecast.py"), "--ensure", "--out", str(self.out),
+                            "--cache", str(self.cache)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.index()["status"], "stale")
+
+
+class NoForecastStations(Base):
+    """SRE2-4: when no station qualifies (e.g. NRCS stops sending `elevation`, so every station has elev 0), the step
+    tries last-good before writing "unavailable", like every other failure path (ruling Q6)."""
+
+    def test_no_qualifying_station_tries_last_good(self):
+        sts = [{**s, "elev": 0} for s in idaho(3)]
+        self.stations(sts)
+        self.seed_last_good(stamp(NOW - timedelta(hours=3)), [s["t"] for s in sts])
+        with FakeEngine("ok"):
+            status = bf.build(self.out, ["ID"], FAKE_ENGINE, self.cache, NOW, self.fetch(sts))
+        self.assertEqual(status, "stale")
+
+    def test_no_qualifying_station_and_no_last_good_is_unavailable(self):
+        self.stations([{**s, "elev": 0} for s in idaho(3)])
+        with FakeEngine("ok"):
+            self.assertEqual(bf.build(self.out, ["ID"], FAKE_ENGINE, self.cache, NOW, self.fetch([])), "unavailable")
 
 
 if __name__ == "__main__":
