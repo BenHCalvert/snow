@@ -86,11 +86,26 @@ and the same request works for any station in the West.
 **Call budget (as built):** Open-Meteo counts a request with many variables or days as several calls. For Idaho's 87
 stations the forecast is about 350 calls a run, 8 runs a day (~2,800), and the verification history about 1,850 calls
 once a day (#12), so a normal day is about 4,600 calls, under the free tier's 10,000. The Action's forecast cache keeps
-a ledger of the day's calls, and runs stop at 8,000 a day. A run that finds no cache can't know the day's spend, so it
-may send at most 1,200 calls: even 8 such runs stay under 10,000. The cache is saved right after the forecast step,
-even when a later step fails. The step sends no new request after 10 minutes, and a daily or hourly limit from
-Open-Meteo stops the run's requests at once. If no forecasts came back, the last good forecast (under a day old) is republished, or the
-forecast is marked unavailable. Either way the site still deploys.
+a ledger of the day's calls, and runs stop at 8,000 a day. The cache is saved right after the forecast step, even
+when a later step fails.
+**When the cache fails:** the ledger lives in the cache, so a cache that comes back empty, or one a failing save left
+behind, can't say what today has spent. A ledger from an earlier UTC day is trusted only if it was saved in the last 5
+hours (the previous run's, at the day's first run); otherwise today's spend is unknown, not zero. A run with unknown
+spend fetches no history that day (it grades with the newest history the cache has, or prior weights), sends only the
+forecast (about 350 calls), and may send at most 1,200 calls with every retry: even 8 such runs stay under 10,000. The
+ledger it leaves blocks history fetches for the rest of the day and counts the cap as spent, except what the day's
+remaining scheduled runs need. A run that the cap would cut short republishes the last good forecast rather than a
+partial one. The tests replay the bad days: the cache save failing all day, the cache lost three times, the cache down
+all day with pushes and manual runs, and 30 pushes with one lost cache. All stay under 10,000 (the busiest about 9,500).
+Known limits: a day that had already spent the full 8,000 early (about 17 pushes or manual runs before 09:00 UTC) and
+then lost its cache could pass 10,000, because the runs after the loss may still send the forecast calls of the day's
+remaining scheduled runs (at most 8 × ~350). And with no cache all day, every run costs about 350, so more than about 28
+runs that day (the 8 scheduled plus 20 pushes or manual runs) would pass it too.
+**Time limits:** every request has a hard wall-clock limit. The step sends no new request after 10 minutes, and a daily
+or hourly limit from Open-Meteo stops the run's requests at once. The step stops itself at 14 minutes (or when it gets
+SIGTERM) and falls back; the workflow runs it under a 15-minute `timeout`, and a step that always runs, `--ensure`,
+makes sure forecast.json exists before the site builds. If no forecasts came back, the last good forecast (under a day
+old) is republished, or the forecast is marked unavailable. Either way the site still deploys.
 **Revisit when:** Open-Meteo's free tier no longer fits (paid API, or self-hosting its open-source server), or users ask
 for NWS text forecasts and hazards alongside.
 

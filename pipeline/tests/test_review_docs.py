@@ -1,5 +1,6 @@
 """The docs follow the code (review packet gates G-D1 to G-D4, spec claims C1, C17, C18, C22, C37, C46, C48, C53, C56;
-interim rulings Q1-Q4, Q9, Q10, Q15 in docs/review-packet/whole-app/specs.md).
+interim rulings Q1-Q4, Q9, Q10, Q15 in docs/review-packet/whole-app/specs.md; the loop-2 budget and
+failure-mode fixes, UGC2-1 to UGC2-3, SRE2-1, SRE2-2).
 
 Each test reads README.md, docs/DECISIONS.md, docs/PRODUCT.md (and one footer string in web/src/App.tsx) and checks
 a number or rule they state against the code that implements it, so a change to either side that makes them disagree
@@ -129,6 +130,49 @@ class OpenMeteoBudget(unittest.TestCase):
         minutes = bf.STEP_SECONDS // 60
         self.assertIn(f"no new request after {minutes} minutes", d10)
         self.assertIn(f"no new request after {minutes} minutes", flat(README))
+
+    # UGC2-1, UGC2-2, UGC2-3, SA2-2: the rules for a run that can't trust the day's ledger.
+    def test_cache_failure_rules_match_the_code(self):
+        d10 = flat(decision(10))
+        self.assertIn(f"trusted only if it was saved in the last {bf.LEDGER_TRUSTED_HOURS} hours", d10)
+        self.assertIn("today's spend is unknown, not zero", d10)
+        self.assertIn("A run with unknown spend fetches no history that day", d10)
+        self.assertClose(doc_int(r"sends only the forecast \(about ([\d,]+) calls\)", d10, "unknown-spend run"),
+                         self.per_run_forecast(), "calls of a run with unknown spend")
+        self.assertIn("blocks history fetches for the rest of the day", d10)
+        self.assertIn("A run that the cap would cut short republishes the last good forecast", d10)
+        # The known limits are stated, with numbers that follow the code.
+        self.assertIn("could pass 10,000", d10)
+        self.assertIn(f"already spent the full {bf.DAILY_CALLS_CAP:,} early", d10)
+        self.assertClose(doc_int(rf"at most {RUNS_PER_DAY} × ~([\d,]+)\)", d10, "remaining runs"),
+                         self.per_run_forecast(), "forecast calls per remaining scheduled run")
+        runs = doc_int(r"more than about (\d+) runs that day", d10, "runs with no cache")
+        self.assertLess(abs(runs - 10_000 / self.per_run_forecast()), 1.5, "runs with no cache before 10,000")
+        self.assertIn("a run that can't tell what the day has already spent", flat(README))
+        self.assertIn("skips the costly history fetch and sends only the forecast", flat(README))
+
+    # SRE2-1, SRE2-2: the hard limits the docs state are the ones the script and the workflow set.
+    def test_hard_stop_and_ensure_step_match_the_code(self):
+        d10, readme = flat(decision(10)), flat(README)
+        for mod in ("openmeteo.py", "snotel_api.py"):
+            self.assertIn("fetch_json(", (ROOT / "pipeline" / mod).read_text(), f"{mod} bounds requests by wall clock")
+        self.assertIn("every request has a hard wall-clock limit", d10)
+        self.assertIn("Every request has a hard time limit", readme)
+        hard = bf.HARD_SECONDS // 60
+        self.assertIn(f"stops itself at {hard} minutes (or when it gets SIGTERM)", d10)
+        self.assertIn(f"stops itself at {hard} minutes and falls back", readme)
+        self.assertIn("signal.SIGTERM", (ROOT / "pipeline/build_forecast.py").read_text())
+        wf = (ROOT / ".github/workflows/deploy.yml").read_text()
+        m = re.search(r"run: timeout --kill-after=\d+s (\d+)m python pipeline/build_forecast.py\n", wf)
+        self.assertIsNotNone(m, "the workflow runs the forecast step under `timeout`")
+        self.assertLess(bf.HARD_SECONDS, int(m.group(1)) * 60, "the script stops itself before `timeout` does")
+        self.assertIn(f"under a {m.group(1)}-minute `timeout`", d10)
+        self.assertIn(f"the workflow stops it at {m.group(1)}", readme)
+        ensure = re.search(r"- name: [^\n]*\n\s*if: always\(\)\n\s*run: python pipeline/build_forecast.py --ensure\n", wf)
+        self.assertIsNotNone(ensure, "an always() step runs --ensure")
+        self.assertLess(ensure.start(), wf.index("- name: Build site"), "--ensure runs before the site build")
+        self.assertIn("`--ensure`, makes sure forecast.json exists before the site builds", d10)
+        self.assertIn("a final step makes sure a forecast file exists before the site builds", readme)
 
     def test_cache_is_saved_even_when_a_later_step_fails(self):
         self.assertIn("saved right after the forecast step, even when a later step fails", flat(decision(10)))

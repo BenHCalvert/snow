@@ -98,8 +98,11 @@ In the browser, Refresh pulls the latest model run for the open station from Ope
 published weights in WebAssembly, so the detail view is current even when the scheduled job runs late. You can also
 turn models off to see how the blend moves. If the engine or Open-Meteo is unavailable, the page shows the published
 forecast, and a failed fetch in the scheduled job republishes the last good forecast (under a day old) or marks the
-forecast unavailable without failing the deploy. The forecast step sends no new request after 10 minutes and caps
-its Open-Meteo calls per day, so a slow or rate-limited upstream can't hold up the site
+forecast unavailable without failing the deploy. Every request has a hard time limit, the forecast step sends no new
+request after 10 minutes, and it stops itself at 14 minutes and falls back the same way; the workflow stops it at 15,
+and a final step makes sure a forecast file exists before the site builds. It also caps its Open-Meteo calls per day,
+and a run that can't tell what the day has already spent (the cache came back missing or too old) skips the costly
+history fetch and sends only the forecast, so a slow or rate-limited upstream can't hold up the site
 ([decision #10](docs/DECISIONS.md)).
 
 ## Run it locally
