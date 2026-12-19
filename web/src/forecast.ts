@@ -136,30 +136,54 @@ export function openMeteoUrl(s: { lat: number; lon: number; elev: number }, mode
   return `${FORECAST_API}?${q}`;
 }
 
-/** Fetch the latest run as raw JSON text (the engine parses it). Rejects with a readable reason. */
-export async function fetchOpenMeteo(url: string, timeoutMs = 20_000): Promise<string> {
-  const r = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
-  const text = await r.text();
-  if (!r.ok) {
-    let reason = `HTTP ${r.status}`;
-    try {
-      reason = (JSON.parse(text) as { reason?: string }).reason ?? reason;
-    } catch {
-      /* not JSON */
+/** Longest upstream error text shown to the user (T11). */
+export const MAX_REASON = 200;
+
+/** Fetch the latest run as raw JSON text (the engine parses it). Rejects with a readable reason of at most
+ *  MAX_REASON characters, after `timeoutMs`, or when `signal` aborts. */
+export async function fetchOpenMeteo(url: string, timeoutMs = 20_000, signal?: AbortSignal): Promise<string> {
+  const ctl = new AbortController();
+  const abort = () => ctl.abort();
+  signal?.addEventListener("abort", abort);
+  const timer = setTimeout(abort, timeoutMs);
+  try {
+    const r = await fetch(url, { signal: ctl.signal });
+    const text = await r.text();
+    if (!r.ok) {
+      let reason = `HTTP ${r.status}`;
+      try {
+        const given = (JSON.parse(text) as { reason?: unknown } | null)?.reason;
+        if (typeof given === "string" && given.trim()) reason = given;
+      } catch {
+        /* not JSON */
+      }
+      throw new Error(clip(reason));
     }
-    throw new Error(reason);
+    return text;
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener("abort", abort);
   }
-  return text;
 }
+
+/** Upstream text cut to MAX_REASON characters for display. */
+export const clip = (s: string) => (s.length > MAX_REASON ? `${s.slice(0, MAX_REASON - 1)}…` : s);
 
 const WD = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
-/** "Today", "Tomorrow", "Sat 19". */
-export function dayLabel(date: string, lead: number): string {
-  if (lead === 0) return "Today";
-  if (lead === 1) return "Tomorrow";
-  const [y, m, d] = date.split("-").map(Number);
-  return `${WD[new Date(Date.UTC(y, m - 1, d)).getUTCDay()]} ${d}`;
+/** The station's local date ("2026-12-18") at `nowMs`, from its UTC offset in seconds. */
+export const stationToday = (nowMs: number, offsetSeconds: number) => new Date(nowMs + offsetSeconds * 1000).toISOString().slice(0, 10);
+
+/** `date` plus `n` days, as "YYYY-MM-DD". */
+export const addDays = (date: string, n: number) => new Date(Date.parse(`${date}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+
+/** "Today", "Tomorrow", "Sat 19". With `today` (the station's date now), days are named from it, so the labels stay
+ *  right after midnight when the forecast was built the day before; without it, from the build's `lead`. */
+export function dayLabel(date: string, lead: number, today?: string): string {
+  const ahead = today ? Math.round((Date.parse(`${date}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000) : lead;
+  if (ahead === 0) return "Today";
+  if (ahead === 1) return "Tomorrow";
+  return shortDay(date);
 }
 
 export const shortDay = (date: string) => {

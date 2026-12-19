@@ -2,9 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bar, CartesianGrid, ComposedChart, ErrorBar, ResponsiveContainer, Scatter, Tooltip, XAxis, YAxis } from "recharts";
 import { loadEngine, type Engine } from "../engine";
 import {
+  addDays,
   AGREE_WORDS,
   biasWords,
   boardSummary,
+  clip,
   dayLabel,
   fetchOpenMeteo,
   inches,
@@ -13,6 +15,7 @@ import {
   openMeteoUrl,
   range,
   shortDay,
+  stationToday,
   usable,
   weightOn,
   windText,
@@ -24,15 +27,24 @@ import {
   type Hourly,
 } from "../forecast";
 import { ago } from "../live";
+import { getJson } from "../data";
 import type { Reachable } from "../types";
 
 /** Re-fetch the latest model run on open when the published forecast is older than this. */
 const AUTO_REFRESH_MS = 6 * 3600_000;
+/** A run fetched this recently is reused when the site is opened again, instead of asking Open-Meteo again (U7). */
+const REUSE_ON_OPEN_MS = 3600_000;
+/** A Refresh within this long of the last fetched run reuses it; Open-Meteo's models update hourly at most (U5). */
+const REFRESH_COOLDOWN_MS = 60_000;
 const ACCENT = "#1565c0";
 const MODEL_DOT = "#7d858e";
 
 type Props = { site: Reachable; forecast: ForecastIndex | null; refreshTick: number };
-type Fresh = { hourly: Hourly; at: number };
+/** A model run fetched in the browser, for station `t`. */
+type Fresh = { t: string; hourly: Hourly; at: number };
+
+/** Runs fetched this session, by station, so closing and reopening a site doesn't refetch (U7). */
+const runs = new Map<string, Fresh>();
 
 const fileFor = (t: string) => `${t.split(":")[0]}_${t.split(":")[1]}.json`;
 const WIND_BAR = "#90a4ae";
@@ -49,6 +61,11 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
   const [fetchErr, setFetchErr] = useState("");
   const [off, setOff] = useState<string[]>([]);
   const [now, setNow] = useState(Date.now());
+  // The station on screen now. Answers that arrive for another one are dropped (CC-1, CC-2).
+  const current = useRef(site.t);
+  current.current = site.t;
+  const inFlight = useRef<{ t: string; ctl: AbortController } | null>(null);
+  const lastTick = useRef(refreshTick);
 
   useEffect(() => {
     setDetail(null);
@@ -56,11 +73,24 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
     setFresh(null);
     setOff([]);
     setFetching("idle");
+    lastTick.current = refreshTick; // a Refresh tapped for the previous station isn't carried over
     if (!covered) return;
-    fetch(`./data/forecast/${fileFor(site.t)}`)
-      .then((r) => (r.ok ? r.json() : Promise.reject()))
-      .then(setDetail)
-      .catch(() => setLoadErr(true));
+    const ctl = new AbortController();
+    getJson<Detail>(`./data/forecast/${fileFor(site.t)}`, ctl.signal)
+      .then((d) => {
+        if (!d?.hourly || !d.blend || !d.ctx) throw new Error("forecast detail has the wrong shape");
+        if (!ctl.signal.aborted) setDetail(d);
+      })
+      .catch(() => {
+        if (!ctl.signal.aborted) setLoadErr(true);
+      });
+    return () => {
+      ctl.abort();
+      inFlight.current?.ctl.abort(); // a model run for the previous station is no longer wanted
+      inFlight.current = null;
+    };
+    // refreshTick is read only to reset the tick on a site change, not to rerun this.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [site.t, covered]);
 
   // The engine is only needed for toggles and refreshes, so it loads after the panel opens.
@@ -73,54 +103,73 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
     return () => clearInterval(id);
   }, []);
 
-  const refresh = useCallback(async () => {
-    if (!detail || !models) return;
-    setFetching("loading");
-    const eng = await loadEngine();
-    if (!eng) {
-      setFetchErr("the in-browser engine didn't load");
-      setFetching("error");
-      return;
-    }
-    try {
-      const raw = await fetchOpenMeteo(openMeteoUrl(site, models.map((m) => m.id)));
-      setFresh({ hourly: eng.fromOpenMeteo(raw, detail.ctx.offset), at: Date.now() });
-      setFetching("idle");
-    } catch (e) {
-      setFetchErr((e instanceof Error ? e.message : String(e)).replace(/\.\s*$/, ""));
-      setFetching("error");
-    }
-    setNow(Date.now());
-  }, [detail, models, site]);
+  /** Pull the latest model run for the open station. A run fetched within `reuseMs` is reused instead, and only one
+   *  request is in flight at a time, so repeated taps don't stack up calls to Open-Meteo (U5, P15). */
+  const refresh = useCallback(
+    async (reuseMs: number) => {
+      if (!detail || !Array.isArray(models)) return;
+      const t = site.t;
+      const had = runs.get(t);
+      if (had && Date.now() - had.at < reuseMs) {
+        setFresh(had);
+        setFetching("idle");
+        return;
+      }
+      if (inFlight.current?.t === t) return;
+      const ctl = new AbortController();
+      inFlight.current = { t, ctl };
+      setFetching("loading");
+      try {
+        const eng = await loadEngine();
+        if (!eng) throw new Error("the in-browser engine didn't load");
+        const raw = await fetchOpenMeteo(openMeteoUrl(site, models.map((m) => m.id)), undefined, ctl.signal);
+        const run = { t, hourly: eng.fromOpenMeteo(raw, detail.ctx.offset), at: Date.now() };
+        runs.set(t, run);
+        if (ctl.signal.aborted || current.current !== t) return;
+        setFresh(run);
+        setFetching("idle");
+      } catch (e) {
+        if (ctl.signal.aborted || current.current !== t) return;
+        setFetchErr(clip((e instanceof Error ? e.message : String(e)).replace(/\.\s*$/, "")));
+        setFetching("error");
+      } finally {
+        if (inFlight.current?.ctl === ctl) inFlight.current = null;
+        setNow(Date.now());
+      }
+    },
+    [detail, models, site],
+  );
 
-  // Refresh when the header's Refresh is tapped (not on mount)...
-  const lastTick = useRef(refreshTick);
+  // Refresh when the header's Refresh is tapped (not on mount). A tap while this station's forecast is still
+  // loading waits for it instead of being dropped (CC-7)...
   useEffect(() => {
-    if (refreshTick !== lastTick.current) {
+    if (refreshTick !== lastTick.current && detail) {
       lastTick.current = refreshTick;
-      refresh();
+      refresh(REFRESH_COOLDOWN_MS);
     }
-  }, [refreshTick, refresh]);
+  }, [refreshTick, refresh, detail]);
   // ...and once on open if the scheduled build is running late.
   const autoDone = useRef<string | null>(null);
   useEffect(() => {
     if (detail && autoDone.current !== detail.t && Date.now() - detail.built * 1000 > AUTO_REFRESH_MS) {
       autoDone.current = detail.t;
-      refresh();
+      refresh(REUSE_ON_OPEN_MS);
     }
   }, [detail, refresh]);
 
+  // Only a run fetched for this station is ever blended with its parameters (CC-2, C27).
+  const run = fresh?.t === site.t ? fresh : null;
   const blend: Blend | null = useMemo(() => {
     if (!detail) return null;
-    if (engine && (fresh || off.length)) {
+    if (engine && (run || off.length)) {
       try {
-        return engine.blend(fresh?.hourly ?? detail.hourly, detail.params, detail.ctx, fresh?.at ?? detail.built * 1000, off);
+        return engine.blend(run?.hourly ?? detail.hourly, detail.params, detail.ctx, run?.at ?? detail.built * 1000, off);
       } catch (e) {
         console.warn("Re-blend failed; showing the published forecast.", e);
       }
     }
     return detail.blend;
-  }, [detail, engine, fresh, off]);
+  }, [detail, engine, run, off]);
 
   const avy = (
     <p className="avy small">
@@ -133,12 +182,18 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
   );
 
   if (!covered) {
+    // A station in a state the forecast covers, but missing from it (its build failed), is told the forecast is
+    // unavailable, never that its state is "next on the list" (F10, C43).
+    const coveredState = usable(forecast) && Object.keys(forecast.sites).some((t) => t.split(":")[1] === site.st);
+    const failedHere = usable(forecast) && forecast.failed?.[site.t] != null;
     return (
       <section className="forecast" aria-label="Snow forecast">
         <h3>Snow forecast</h3>
         <p className="muted small">
           {usable(forecast)
-            ? `The multi-model forecast covers Idaho stations for now. ${site.st} is next on the list.`
+            ? failedHere || coveredState
+              ? "The forecast isn't available for this station right now. It may come back with the next scheduled update."
+              : `The multi-model forecast covers Idaho stations for now. ${site.st} is next on the list.`
             : forecast?.status === "unavailable"
               ? "The forecast isn't available right now. It comes back with the next scheduled update."
               : "Loading the forecast…"}
@@ -156,8 +211,8 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
   const status =
     fetching === "loading"
       ? "Getting the latest model run…"
-      : fresh
-        ? `Re-blended in your browser from the latest model run · ${ago(fresh.at, now)}`
+      : run
+        ? `Re-blended in your browser from the latest model run · ${ago(run.at, now)}`
         : detail
           ? `Updated ${ago(detail.built * 1000, now)}${forecast?.status === "stale" ? " (Open-Meteo didn't answer the last update)" : ""}`
           : "";
@@ -176,7 +231,10 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
     gust: d.wind?.gust ?? null,
     _day: d,
   }));
-  const tomorrow = blend?.days[1];
+  // Days are named from the station's date now, not the build's, so "Today" is right after midnight (SA-1).
+  const today = Number.isFinite(detail?.ctx?.offset) ? stationToday(now, detail!.ctx.offset) : undefined;
+  const label = (d: Day) => dayLabel(d.date, d.lead, today);
+  const tomorrow = today ? blend?.days.find((d) => d.date === addDays(today, 1)) : blend?.days[1];
   const loadingDays = (blend?.days ?? []).filter((d) => d.tags.includes(WIND_LOADING));
   const skill = forecast?.skill?.blend;
 
@@ -220,7 +278,7 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
             <tbody>
               {blend.days.map((d) => (
                 <tr key={d.date}>
-                  <th scope="row">{dayLabel(d.date, d.lead)}</th>
+                  <th scope="row">{label(d)}</th>
                   <td>
                     <strong>{inches(d.snow)}</strong>{" "}
                     <span className="muted small nowrap" title={d.agree ? AGREE_WORDS[d.agree] : undefined}>
@@ -249,7 +307,7 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
 
           {loadingDays.length > 0 && (
             <p className="avy small">
-              <strong>{WIND_LOADING}</strong> ({loadingDays.map((d) => dayLabel(d.date, d.lead)).join(", ")}): new snow plus
+              <strong>{WIND_LOADING}</strong> ({loadingDays.map(label).join(", ")}): new snow plus
               strong wind, so likely drifting on lee slopes. This is weather context, not a danger rating. Check your{" "}
               <a href="https://avalanche.org/" target="_blank" rel="noreferrer">local avalanche center's forecast</a>.
             </p>
@@ -347,7 +405,7 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
           <p className="muted small">
             Graded on next-day precipitation against this station's gauge
             {detail.graded ? `, ${detail.graded.from} to ${detail.graded.to}` : ""}. GFS uses HRRR's numbers for the first two
-            days in the US, so its next-day record is HRRR's.
+            days in the US, so it has no next-day record of its own; its day-2 record stands in when weighting it.
             {skill?.best && skill.best_mae != null && (
               <>
                 {" "}

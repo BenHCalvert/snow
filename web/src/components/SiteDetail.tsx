@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { CartesianGrid, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import { parseStamp } from "../live";
+import { getJson } from "../data";
 import type { ForecastIndex } from "../forecast";
 import ForecastPanel from "./ForecastPanel";
 import type { Reachable, Series } from "../types";
@@ -16,7 +17,7 @@ const signed = (v: number | null | undefined) => (v == null ? "–" : `${v > 0 ?
 const fmtAt = (at: string) =>
   new Date(parseStamp(at)).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", timeZone: "UTC" });
 
-type Props = { site: Reachable; forecast: ForecastIndex | null; refreshTick: number; onClose: () => void };
+export type Props = { site: Reachable; forecast: ForecastIndex | null; refreshTick: number; onClose: () => void };
 
 export default function SiteDetail({ site, forecast, refreshTick, onClose }: Props) {
   const [series, setSeries] = useState<Series | null>(null);
@@ -26,10 +27,17 @@ export default function SiteDetail({ site, forecast, refreshTick, onClose }: Pro
   useEffect(() => {
     setSeries(null);
     setErr(false);
-    fetch(`./data/series/${file}`)
-      .then((r) => (r.ok ? r.json() : Promise.reject()))
-      .then(setSeries)
-      .catch(() => setErr(true));
+    // A late answer for a station the user has moved on from is dropped, never drawn under the new name (CC-1).
+    const ctl = new AbortController();
+    getJson<Series>(`./data/series/${file}`, ctl.signal)
+      .then((s) => {
+        if (![s?.cur?.swe, s?.prev?.swe, s?.median?.swe].every(Array.isArray)) throw new Error("series has the wrong shape");
+        if (!ctl.signal.aborted) setSeries(s);
+      })
+      .catch(() => {
+        if (!ctl.signal.aborted) setErr(true);
+      });
+    return () => ctl.abort();
   }, [file]);
 
   // Chart from Oct 1 to the later of today+45 days or Jun 30, so early-season charts aren't squashed.
