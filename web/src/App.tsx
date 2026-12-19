@@ -1,43 +1,95 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import SnowMap from "./components/SnowMap";
+import SnowMap, { type MapState } from "./components/SnowMap";
 import ErrorBoundary from "./components/ErrorBoundary";
 import type { Props as SiteDetailProps } from "./components/SiteDetail";
 import { METRICS, colorFor, rankValue } from "./metrics";
-import { applyLive, fetchLive, freshness, type Live } from "./live";
-import { next72, usable, type ForecastIndex } from "./forecast";
-import { checkSnapshot, getJson, HOURS, parseHours } from "./data";
+import { applyLive, fetchLive, freshness, stationDay, stdOffsetHours, type Live } from "./live";
+import { next72, siteOf, usable, type ForecastIndex } from "./forecast";
+import { checkSnapshot, DATA_TIMEOUT_MS, getJson, HOURS, parseHours } from "./data";
 import type { Hub, Meta, MetricKey, Reachable, Station } from "./types";
 
 // State lives in the URL so any view can be shared: ?from=boise&hours=3&metric=pctMed&site=637:ID:SNTL
 const params = new URLSearchParams(location.search);
 const isMetric = (m: string | null): m is MetricKey => m != null && Object.prototype.hasOwnProperty.call(METRICS, m);
-const localDate = (d = new Date()) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 /** A Refresh within this long of the last good live fetch skips those stations: NRCS readings are hourly (U5). */
 const REFRESH_COOLDOWN_MS = 60_000;
-/** Stations whose fetch failed are retried on a range change only after this long; Retry asks again at once (U8). */
+/** Stations whose fetch failed are retried on a range change only after this long (U8). */
 const FAILED_BACKOFF_MS = 60_000;
+/** Retry asks again at once after a first failure, then waits longer after each failure in a row (10 s, 20 s, 40 s,
+ *  then a minute), so tapping Retry during an NRCS outage doesn't hammer it (UGC2-5). */
+const retryWaitMs = (failures: number) => (failures <= 1 ? 0 : Math.min(FAILED_BACKOFF_MS, 10_000 * 2 ** (failures - 2)));
 /** Shown in place of the forecast when forecast.json can't be loaded, so the page says so instead of loading forever. */
 const NO_FORECAST: ForecastIndex = { status: "unavailable", reason: "forecast.json didn't load", built: "", attribution: "" };
 
 /** Whether hub `h` reaches station `t` within `hours`. */
 const within = (h: Hub, t: string, hours: number) => typeof h.drive[t] === "number" && h.drive[t] <= hours;
 
+/** Live NRCS readings wait for the first map to draw, so they don't compete with its tiles on a slow link (O14), but
+ *  never longer than this after the snapshot is in. */
+const MAP_WAIT_MS = 4000;
+/** Past this, the detail view's loading message says the connection is slow. */
+const DETAIL_SLOW_MS = 8000;
+
 // The detail view (and Recharts with it) loads on demand, so the first map doesn't wait for it (P2, P3).
-const loadSiteDetail = () => import("./components/SiteDetail");
-const LazySiteDetail = lazy(loadSiteDetail);
+type DetailModule = typeof import("./components/SiteDetail");
+let detailCode: Promise<DetailModule> | null = null;
+/** The detail view's code, downloaded once and shared by the prefetch and every open. A download that fails or
+ *  hangs past DATA_TIMEOUT_MS is forgotten, so the next open tries again instead of failing for the rest of the
+ *  session (CC2-1, CC2-6). */
+function loadSiteDetail(): Promise<DetailModule> {
+  if (!detailCode) {
+    const p = new Promise<DetailModule>((resolve, reject) => {
+      const id = setTimeout(() => reject(new Error("the detail view's code timed out")), DATA_TIMEOUT_MS);
+      import("./components/SiteDetail").then(
+        (m) => (clearTimeout(id), resolve(m)),
+        (e) => (clearTimeout(id), reject(e)),
+      );
+    });
+    detailCode = p;
+    p.catch(() => {
+      if (detailCode !== p) return;
+      detailCode = null;
+      LazySiteDetail = lazy(loadSiteDetail); // React.lazy keeps a failure for good, so the next render gets a fresh one
+    });
+  }
+  return detailCode;
+}
+let LazySiteDetail = lazy(loadSiteDetail);
+// A shared link to a site needs the detail view at once: start its download alongside the data (O15).
+if (params.get("site")) loadSiteDetail().catch(() => {});
+
+/** Shown while the detail view's code downloads: the way back stays available, and a slow download says so. */
+function DetailLoading({ onClose }: { onClose: () => void }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const id = setTimeout(() => setSlow(true), DETAIL_SLOW_MS);
+    return () => clearTimeout(id);
+  }, []);
+  return (
+    <section className="detail" aria-busy="true">
+      <header>
+        <p className="muted">{slow ? "Still loading this site's details. The connection seems slow." : "Loading…"}</p>
+        <button className="close" onClick={onClose} aria-label="Close details">×</button>
+      </header>
+    </section>
+  );
+}
+
 function SiteDetail(props: SiteDetailProps) {
+  const [attempt, setAttempt] = useState(0); // "Try again" remounts the boundary, which loads the code again
   return (
     <ErrorBoundary
+      key={attempt}
       fallback={
         <section className="detail">
-          <p className="muted">Couldn't show this site's details.</p>
+          <p className="muted">Couldn't show this site's details. Check your connection and try again.</p>
+          <button className="linkish" onClick={() => setAttempt((n) => n + 1)}>Try again</button>{" "}
           <button className="linkish" onClick={props.onClose}>Back to the list</button>
         </section>
       }
     >
-      <Suspense fallback={<p className="muted">Loading…</p>}>
+      <Suspense fallback={<DetailLoading onClose={props.onClose} />}>
         <LazySiteDetail {...props} />
       </Suspense>
     </ErrorBoundary>
@@ -61,6 +113,9 @@ export default function App() {
   const [refreshTick, setRefreshTick] = useState(0); // bumps on Refresh so the open site re-fetches its forecast
   const requested = useRef(new Set<string>()); // triplets fetched or in flight, so range changes only fetch new ones
   const failedAt = useRef(new Map<string, number>()); // when each triplet's last fetch failed
+  const failures = useRef(new Map<string, number>()); // failed fetches in a row, per triplet
+  const [mapState, setMapState] = useState<MapState | "none">("none"); // "none": no map has reported (yet)
+  const [mapWaitOver, setMapWaitOver] = useState(false);
 
   useEffect(() => {
     const get = (f: string) => getJson(`./data/${f}`);
@@ -81,13 +136,22 @@ export default function App() {
       .catch(() => setForecast(NO_FORECAST));
   }, []);
 
-  // Fetch the detail view's code once the page is up, so opening a site doesn't wait for it.
+  // Fetch the detail view's code once the page is up, so opening a site doesn't wait for it: as soon as the first map
+  // has finished drawing, so it doesn't compete with the map's tiles (O13); after 2 s if no map reported; after 10 s
+  // while the map is still drawing.
   const loaded = hubs.length > 0;
   useEffect(() => {
     if (!loaded) return;
-    const id = setTimeout(() => void loadSiteDetail().catch(() => {}), 2000);
+    const wait = mapState === "idle" || mapState === "failed" ? 0 : mapState === "none" ? 2000 : 10_000;
+    const id = setTimeout(() => void loadSiteDetail().catch(() => {}), wait);
+    return () => clearTimeout(id);
+  }, [loaded, mapState]);
+  useEffect(() => {
+    if (!loaded) return;
+    const id = setTimeout(() => setMapWaitOver(true), MAP_WAIT_MS);
     return () => clearTimeout(id);
   }, [loaded]);
+  const holdLive = mapState === "drawing" && !mapWaitOver;
 
   // Keep the "updated X ago" label current.
   useEffect(() => {
@@ -107,6 +171,8 @@ export default function App() {
       const { data, failed: bad } = await fetchLive(triplets);
       const at = Date.now();
       triplets.forEach((t) => failedAt.current.delete(t));
+      const badSet = new Set(bad);
+      triplets.forEach((t) => (badSet.has(t) ? failures.current.set(t, (failures.current.get(t) ?? 0) + 1) : failures.current.delete(t)));
       bad.forEach((t) => {
         requested.current.delete(t); // let a later range change or Retry try again
         failedAt.current.set(t, at);
@@ -121,7 +187,12 @@ export default function App() {
     } catch (e) {
       // fetchLive doesn't reject, but if it ever does the header must not stick on "Getting live readings…".
       console.warn("Live readings failed.", e);
-      triplets.forEach((t) => requested.current.delete(t));
+      const at = Date.now();
+      triplets.forEach((t) => {
+        requested.current.delete(t);
+        failedAt.current.set(t, at);
+        failures.current.set(t, (failures.current.get(t) ?? 0) + 1);
+      });
       setFailed((prev) => new Set([...prev, ...triplets]));
     } finally {
       setPending((n) => n - 1);
@@ -131,25 +202,31 @@ export default function App() {
 
   // Pull live hourly readings for stations that come into range (on open, and when the hub or drive time changes).
   // Debounced so dragging the slider sends one request, not one per step. Stations that just failed wait for
-  // FAILED_BACKOFF_MS or a Retry, so nudging the slider during an NRCS outage doesn't resend them every time.
+  // FAILED_BACKOFF_MS or a Retry, so nudging the slider during an NRCS outage doesn't resend them every time. The
+  // first fetch waits for the first map to draw (holdLive).
   useEffect(() => {
+    if (holdLive) return;
     const id = setTimeout(() => {
       const now = Date.now();
       loadLive(inRange.filter((t) => !requested.current.has(t) && !(now - (failedAt.current.get(t) ?? -Infinity) < FAILED_BACKOFF_MS)));
     }, 400);
     return () => clearTimeout(id);
-  }, [inRange, loadLive]);
+  }, [inRange, loadLive, holdLive]);
 
-  const today = localDate(new Date(now)); // advances past midnight with the label's clock
+  // "Stale" counts the station's own days, as the pipeline does (C37): stations keep Pacific or Mountain standard
+  // time, so these two dates advance past each midnight with the label's clock.
+  const pacificDay = stationDay(now, -8);
+  const mountainDay = stationDay(now, -7);
   // The forecast window starts at the next whole hour, so the ranking only needs to change hourly.
   const fcHour = Math.ceil(now / 3_600_000);
   const merged = useMemo(
     () =>
       stations.map((s) => {
-        const site = usable(forecast) ? forecast.sites[s.t] : undefined;
+        const today = stdOffsetHours(s.st, s.lat, s.lon) === -8 ? pacificDay : mountainDay;
+        const site = siteOf(forecast, s.t); // a record the page can't read means no forecast for that station (H2-1)
         return { ...applyLive(s, live[s.t], today), fcst3: site ? next72(site, fcHour * 3_600_000) : null };
       }),
-    [stations, live, today, forecast, fcHour],
+    [stations, live, pacificDay, mountainDay, forecast, fcHour],
   );
 
   const reachable: Reachable[] = useMemo(() => {
@@ -160,6 +237,10 @@ export default function App() {
       .sort((a, b) => rankValue(metric, b) - rankValue(metric, a) || a.hrs - b.hrs);
   }, [merged, hub, hours, metric]);
   const sel = reachable.find((s) => s.t === selected) ?? null;
+  // The Refresh count when the open site was chosen: a tap after that, even while the detail view's code or the
+  // forecast is still loading, re-fetches its forecast once they're in (CC2-2).
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const openTick = useMemo(() => refreshTick, [selected]);
 
   // A `site` that isn't reachable shows no detail; drop it, so it can't reopen on its own when the range widens or
   // ride along hidden in a shared link (CC-8, T4).
@@ -203,9 +284,12 @@ export default function App() {
               onClick={() => {
                 if (busy) return;
                 // Readings fetched in the last minute are still current (NRCS updates hourly), so only those older
-                // or failed are asked for again.
+                // or failed are asked for again; stations that keep failing wait a little longer each time.
                 const now = Date.now();
-                loadLive(inRange.filter((t) => failed.has(t) || !(now - (live[t]?.fetched ?? -Infinity) < REFRESH_COOLDOWN_MS)));
+                const retryable = (t: string) => now - (failedAt.current.get(t) ?? -Infinity) >= retryWaitMs(failures.current.get(t) ?? 0);
+                loadLive(
+                  inRange.filter((t) => (failed.has(t) ? retryable(t) : !(now - (live[t]?.fetched ?? -Infinity) < REFRESH_COOLDOWN_MS))),
+                );
                 setRefreshTick((n) => n + 1);
               }}
             >
@@ -243,12 +327,13 @@ export default function App() {
           </div>
           <p className="muted small">
             {METRICS[metric].help}
-            {metric === "fcst3" && !usable(forecast) && " The forecast isn't available right now; check back after the next update."}
+            {metric === "fcst3" && forecast === null && " Loading the forecast…"}
+            {metric === "fcst3" && forecast !== null && !usable(forecast) && " The forecast isn't available right now; check back after the next update."}
           </p>
         </div>
 
         {sel ? (
-          <SiteDetail key={sel.t} site={sel} forecast={forecast} refreshTick={refreshTick} onClose={() => setSelected(null)} />
+          <SiteDetail key={sel.t} site={sel} forecast={forecast} refreshTick={refreshTick} openTick={openTick} onClose={() => setSelected(null)} />
         ) : (
           <>
             <p className="count">
@@ -284,7 +369,7 @@ export default function App() {
 
       <main>
         <ErrorBoundary fallback={<p className="map-off muted">The map couldn't be drawn. The list still works.</p>}>
-          <SnowMap hub={hub} sites={reachable} metric={metric} selected={selected} onSelect={setSelected} />
+          <SnowMap hub={hub} sites={reachable} metric={metric} selected={selected} onSelect={setSelected} onState={setMapState} />
         </ErrorBoundary>
       </main>
     </div>

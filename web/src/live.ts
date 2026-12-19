@@ -61,8 +61,10 @@ const lastStamp = (pts: Point[]) =>
  * `newest` is the latest reading time across all stations fetched; changes are dropped for stations lagging it.
  */
 export function summarize(depthPts: Point[], swePts: Point[], fetched: number, newest = -Infinity): Live {
+  // Depth and SWE can't be below zero: a negative reading is a sensor fault and counts as missing, as in the
+  // pipeline's snapshot (ruling M7).
   const clean = (pts: Point[]) =>
-    pts.filter((p) => typeof p.value === "number").map((p) => [parseStamp(p.date), p.value as number] as [number, number])
+    pts.filter((p) => typeof p.value === "number" && Number.isFinite(p.value) && p.value >= 0).map((p) => [parseStamp(p.date), p.value as number] as [number, number])
       .sort((a, b) => a[0] - b[0]);
   const dep = clean(depthPts);
   const swe = clean(swePts);
@@ -86,10 +88,14 @@ export function summarize(depthPts: Point[], swePts: Point[], fetched: number, n
   };
 }
 
-/** Overlay live readings on a snapshot station, unless the snapshot is newer. Missing live values keep snapshot ones. */
+/** Overlay live readings on a snapshot station, unless the snapshot is newer. Missing live values keep snapshot ones.
+ *  `today` is the station's own date (see stationDay). A snapshot dated more than a day past it can't be right: it
+ *  never holds back live readings and is never shown as current (H2-6). */
 export function applyLive(s: Station, l: Live | undefined, today: string): Station {
+  const future = s.asof != null && daysBetween(today, s.asof) > 1;
+  const snap = future ? { ...s, stale: true } : s;
   const day = l?.at?.slice(0, 10);
-  if (!l || !day || (s.asof != null && day < s.asof)) return s;
+  if (!l || !day || (!future && s.asof != null && day < s.asof)) return snap;
   // % of normal: the snapshot gives today's median implicitly (swe / pctMed), so rescale it.
   // Without a usable median, a changed SWE makes the old percentage wrong, so drop it.
   let pctMed = s.pctMed;
@@ -112,6 +118,18 @@ export function applyLive(s: Station, l: Live | undefined, today: string): Stati
 }
 
 const daysBetween = (a: string, b: string) => Math.round((Date.parse(b) - Date.parse(a)) / (24 * HOUR));
+
+/** A station's standard-time UTC offset in hours, as the pipeline works it out (pipeline/metrics.py std_offset_hours).
+ *  SNOTEL reports in local standard time all year. */
+export function stdOffsetHours(st: string, lat: number, lon: number): number {
+  if (st === "ID") return lat >= 45.5 ? -8 : -7; // north of the Salmon River keeps Pacific time (approximate line)
+  if (st === "OR" && lon > -117.6 && lat < 44.6) return -7; // Malheur County is on Mountain time
+  return ["WA", "OR", "CA", "NV"].includes(st) ? -8 : -7;
+}
+
+/** The date at `nowMs` in a station's own standard time ("2026-12-12"), so "more than 2 days" is counted in the
+ *  station's days, as the pipeline counts it (C37, SA2-4). */
+export const stationDay = (nowMs: number, offsetHours: number) => new Date(nowMs + offsetHours * HOUR).toISOString().slice(0, 10);
 
 const ymd = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 

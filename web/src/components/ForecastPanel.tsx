@@ -9,13 +9,18 @@ import {
   clip,
   dayLabel,
   fetchOpenMeteo,
+  hasRegionalRecord,
   inches,
   labelOf,
   NOT_USED,
+  OpenMeteoError,
   openMeteoUrl,
   range,
+  readRun,
   shortDay,
+  siteOf,
   stationToday,
+  staleWhy,
   usable,
   weightOn,
   windText,
@@ -36,22 +41,29 @@ const AUTO_REFRESH_MS = 6 * 3600_000;
 const REUSE_ON_OPEN_MS = 3600_000;
 /** A Refresh within this long of the last fetched run reuses it; Open-Meteo's models update hourly at most (U5). */
 const REFRESH_COOLDOWN_MS = 60_000;
+/** After a request to Open-Meteo fails, none is sent from this tab for this long, or for as long as its Retry-After
+ *  asks if that is longer (UGC2-4). Open-Meteo limits by IP, so the pause covers every station. */
+const FAILURE_COOLDOWN_MS = 60_000;
 const ACCENT = "#1565c0";
 const MODEL_DOT = "#7d858e";
 
-type Props = { site: Reachable; forecast: ForecastIndex | null; refreshTick: number };
+/** `openTick` is what `refreshTick` was when this site was opened: a Refresh tapped since then is applied once the
+ *  panel and the forecast have loaded, never dropped (CC2-2). Without it, only taps after the panel mounts count. */
+type Props = { site: Reachable; forecast: ForecastIndex | null; refreshTick: number; openTick?: number };
 /** A model run fetched in the browser, for station `t`. */
 type Fresh = { t: string; hourly: Hourly; at: number };
 
 /** Runs fetched this session, by station, so closing and reopening a site doesn't refetch (U7). */
 const runs = new Map<string, Fresh>();
+/** The last failed request's reason, and until when no new request is sent (UGC2-4). */
+let hold: { until: number; why: string } | null = null;
 
 const fileFor = (t: string) => `${t.split(":")[0]}_${t.split(":")[1]}.json`;
 const WIND_BAR = "#90a4ae";
 const GUST_DOT = "#37474f";
 
-export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
-  const covered = usable(forecast) && forecast.sites[site.t] != null;
+export default function ForecastPanel({ site, forecast, refreshTick, openTick }: Props) {
+  const covered = siteOf(forecast, site.t) != null; // a record the page can't read counts as no forecast (H2-1)
   const models = forecast?.models;
   const [detail, setDetail] = useState<Detail | null>(null);
   const [loadErr, setLoadErr] = useState(false);
@@ -60,6 +72,7 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
   const [fetching, setFetching] = useState<"idle" | "loading" | "error">("idle");
   const [fetchErr, setFetchErr] = useState("");
   const [off, setOff] = useState<string[]>([]);
+  const [broken, setBroken] = useState(false); // a re-blend threw here, so the toggles are off (CC2-3)
   const [now, setNow] = useState(Date.now());
   // The station on screen now. Answers that arrive for another one are dropped (CC-1, CC-2).
   const current = useRef(site.t);
@@ -72,8 +85,10 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
     setLoadErr(false);
     setFresh(null);
     setOff([]);
+    setBroken(false);
     setFetching("idle");
-    lastTick.current = refreshTick; // a Refresh tapped for the previous station isn't carried over
+    // A Refresh tapped for the previous station isn't carried over; one tapped since this one opened is (CC2-2).
+    lastTick.current = openTick ?? refreshTick;
     if (!covered) return;
     const ctl = new AbortController();
     getJson<Detail>(`./data/forecast/${fileFor(site.t)}`, ctl.signal)
@@ -89,7 +104,7 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
       inFlight.current?.ctl.abort(); // a model run for the previous station is no longer wanted
       inFlight.current = null;
     };
-    // refreshTick is read only to reset the tick on a site change, not to rerun this.
+    // refreshTick and openTick are read only to reset the tick on a site change, not to rerun this.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [site.t, covered]);
 
@@ -116,21 +131,38 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
         return;
       }
       if (inFlight.current?.t === t) return;
+      // Right after a failure, don't send another request into an outage or a rate limit (UGC2-4).
+      if (hold && Date.now() < hold.until) {
+        setFetchErr(hold.why);
+        setFetching("error");
+        setNow(Date.now());
+        return;
+      }
       const ctl = new AbortController();
       inFlight.current = { t, ctl };
       setFetching("loading");
+      let sent = false;
       try {
         const eng = await loadEngine();
         if (!eng) throw new Error("the in-browser engine didn't load");
+        // A panel closed while the engine loaded has aborted `ctl`, so nothing is sent for it (CC2-5).
+        sent = !ctl.signal.aborted;
         const raw = await fetchOpenMeteo(openMeteoUrl(site, models.map((m) => m.id)), undefined, ctl.signal);
-        const run = { t, hourly: eng.fromOpenMeteo(raw, detail.ctx.offset), at: Date.now() };
+        // An answer for another place is a failed response (ruling L5).
+        const run = { t, hourly: readRun(eng, raw, site, detail.ctx.offset), at: Date.now() };
+        hold = null;
         runs.set(t, run);
         if (ctl.signal.aborted || current.current !== t) return;
         setFresh(run);
         setFetching("idle");
       } catch (e) {
+        const why = clip((e instanceof Error ? e.message : String(e)).replace(/\.\s*$/, ""));
+        if (sent && !ctl.signal.aborted) {
+          const asked = e instanceof OpenMeteoError ? (e.retryAfterMs ?? 0) : 0;
+          hold = { until: Date.now() + Math.max(FAILURE_COOLDOWN_MS, asked), why };
+        }
         if (ctl.signal.aborted || current.current !== t) return;
-        setFetchErr(clip((e instanceof Error ? e.message : String(e)).replace(/\.\s*$/, "")));
+        setFetchErr(why);
         setFetching("error");
       } finally {
         if (inFlight.current?.ctl === ctl) inFlight.current = null;
@@ -159,17 +191,26 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
 
   // Only a run fetched for this station is ever blended with its parameters (CC-2, C27).
   const run = fresh?.t === site.t ? fresh : null;
-  const blend: Blend | null = useMemo(() => {
-    if (!detail) return null;
+  const reblend: { blend: Blend | null; failed: boolean } = useMemo(() => {
+    if (!detail) return { blend: null, failed: false };
     if (engine && (run || off.length)) {
       try {
-        return engine.blend(run?.hourly ?? detail.hourly, detail.params, detail.ctx, run?.at ?? detail.built * 1000, off);
+        return { blend: engine.blend(run?.hourly ?? detail.hourly, detail.params, detail.ctx, run?.at ?? detail.built * 1000, off), failed: false };
       } catch (e) {
         console.warn("Re-blend failed; showing the published forecast.", e);
+        return { blend: detail.blend, failed: true };
       }
     }
-    return detail.blend;
+    return { blend: detail.blend, failed: false };
   }, [detail, engine, run, off]);
+  const blend = reblend.blend;
+  // The published forecast blends every model, so after a failed re-blend the chips say so and stay put (CC2-3).
+  useEffect(() => {
+    if (reblend.failed) {
+      setBroken(true);
+      setOff([]);
+    }
+  }, [reblend.failed]);
 
   const avy = (
     <p className="avy small">
@@ -206,15 +247,27 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
   const inModels = (id: string) => detail?.hourly.m[id] != null;
   const shown = (models ?? []).filter((m) => inModels(m.id));
   const enabled = shown.filter((m) => !off.includes(m.id));
+  // Toggles work only once the engine is in and re-blending works, so a chip never says "off" for a model the numbers
+  // shown still include (CC2-3, F21).
+  const canToggle = engine != null && !broken;
   const toggle = (id: string) =>
-    setOff((o) => (o.includes(id) ? o.filter((x) => x !== id) : enabled.length > 1 ? [...o, id] : o));
+    canToggle && setOff((o) => (o.includes(id) ? o.filter((x) => x !== id) : enabled.length > 1 ? [...o, id] : o));
+  const chipTitle = (about: string) =>
+    engine === undefined
+      ? "Loading the in-browser engine…"
+      : engine === null
+        ? "The in-browser engine didn't load, so the blend can't be changed here."
+        : broken
+          ? "The blend couldn't be recomputed in this browser, so it shows every model."
+          : about;
+  const waitMin = fetching === "error" && hold && hold.until > now ? Math.ceil((hold.until - now) / 60_000) : 0;
   const status =
     fetching === "loading"
       ? "Getting the latest model run…"
       : run
         ? `Re-blended in your browser from the latest model run · ${ago(run.at, now)}`
         : detail
-          ? `Updated ${ago(detail.built * 1000, now)}${forecast?.status === "stale" ? " (Open-Meteo didn't answer the last update)" : ""}`
+          ? `Updated ${ago(detail.built * 1000, now)}${forecast?.status === "stale" ? ` (${staleWhy(forecast.staleReason)})` : ""}`
           : "";
 
   const rows = (blend?.days ?? []).map((d) => ({
@@ -236,6 +289,8 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
   const label = (d: Day) => dayLabel(d.date, d.lead, today);
   const tomorrow = today ? blend?.days.find((d) => d.date === addDays(today, 1)) : blend?.days[1];
   const loadingDays = (blend?.days ?? []).filter((d) => d.tags.includes(WIND_LOADING));
+  // Days the models left on don't cover, though the full blend does (CC2-4).
+  const uncovered = off.length ? (blend?.days ?? []).filter((d) => d.snow == null && detail?.blend.days.find((p) => p.date === d.date)?.snow != null) : [];
   const skill = forecast?.skill?.blend;
 
   return (
@@ -243,7 +298,7 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
       <h3>Snow forecast · next 7 days</h3>
       <p className={`small ${fetching === "error" ? "warn" : "muted"}`} role="status">
         {fetching === "error"
-          ? `Couldn't get the latest run (${fetchErr}). Showing the forecast from ${detail ? ago(detail.built * 1000, now) : "the last update"}.`
+          ? `Couldn't get the latest run (${fetchErr}). Showing the forecast from ${detail ? ago(detail.built * 1000, now) : "the last update"}.${waitMin > 0 ? ` Try again in ${waitMin === 1 ? "a minute" : `${waitMin} min`}.` : ""}`
           : status}
       </p>
       {avy}
@@ -304,6 +359,12 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
               ))}
             </tbody>
           </table>
+          {uncovered.length > 0 && (
+            <p className="muted small">
+              No model left on covers {uncovered.map(label).join(", ")}.{" "}
+              <button className="linkish" onClick={() => setOff([])}>Use all models</button>
+            </p>
+          )}
 
           {loadingDays.length > 0 && (
             <p className="avy small">
@@ -356,8 +417,8 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
                 key={m.id}
                 className="chip"
                 aria-pressed={!off.includes(m.id)}
-                disabled={engine === null}
-                title={engine === null ? "The in-browser engine didn't load, so the blend can't be changed here." : m.about}
+                disabled={!canToggle}
+                title={chipTitle(m.about)}
                 onClick={() => toggle(m.id)}
               >
                 {m.label}{" "}
@@ -377,7 +438,7 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
           </p>
 
           <h3>Which models have been right here</h3>
-          <p className="small">{boardSummary(detail.board, models, detail.graded)}</p>
+          <p className="small">{boardSummary(detail.board, models, detail.graded, hasRegionalRecord(forecast))}</p>
           <table className="fc-board">
             <thead>
               <tr>
