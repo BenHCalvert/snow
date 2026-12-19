@@ -153,3 +153,22 @@ fn write_web_fixtures() {
     std::fs::write(dir.join("forecast.json"), serde_json::to_string_pretty(&index).unwrap()).unwrap();
     std::fs::write(dir.join("490_ID.json"), serde_json::to_string(galena(&details)).unwrap()).unwrap();
 }
+
+/// The committed fixtures are what this engine publishes, so a change to the JSON shape or to grading and weighting
+/// can't pass the engine tests while the front end's tests and parity checks still read the old output (M-2).
+/// After an intended change, refresh them with `SNOW_WRITE_FIXTURES=1 cargo test`.
+#[test]
+fn web_fixtures_match_engine_output() {
+    let (index, details) = run();
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../web/src/test/fixtures");
+    let expect = [
+        ("forecast.json", serde_json::to_string_pretty(&index).unwrap()),
+        ("490_ID.json", serde_json::to_string(galena(&details)).unwrap()),
+    ];
+    for (name, now) in expect {
+        let Ok(committed) = std::fs::read_to_string(dir.join(name)) else {
+            continue; // the crate on its own, without the web app (e.g. packaged): nothing to compare
+        };
+        assert!(committed == now, "web/src/test/fixtures/{name} is stale: run `SNOW_WRITE_FIXTURES=1 cargo test`");
+    }
+}
