@@ -114,6 +114,14 @@ jobs:
         working-directory: web
         run: npm run build
 
+      # The size budgets (P2, P3, P8) measure the built bundle, so `npm test` above skips them; run them on this
+      # build. REQUIRE_BUILD makes a missing build fail instead of skip.
+      - name: Front-end size budgets
+        working-directory: web
+        env:
+          REQUIRE_BUILD: "1"
+        run: npx vitest run src/budgets.gates.node.test.ts
+
       - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
         with:
           path: web/dist

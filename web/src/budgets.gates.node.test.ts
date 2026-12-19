@@ -1,6 +1,8 @@
 // Review-packet size budgets (docs/review-packet/whole-app/packet/gates.md): P2, P3, P8. They measure the bundle, so
-// they run only when `npm run build` output exists (CI builds it after `npm test`; run this file again after a build
-// to enforce P2/P3). The WASM size gates (P8 raw size, C46) belong with the engine build and are not here.
+// they run only when `npm run build` output exists. CI runs this file again after its build with REQUIRE_BUILD=1
+// (.github/workflows/deploy.yml, "Front-end size budgets"), which makes a missing build fail instead of skip (M-8).
+// Locally, run `npm run build` first, or a stale dist/ is measured. The WASM size gates (P8 raw size, C46) belong with
+// the engine build and are not here.
 // Excluded from tsc like the other *.node.test.ts files because it uses Node APIs.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { gzipSync } from "node:zlib";
@@ -10,7 +12,15 @@ const KB = 1024;
 const gz = (b: Buffer) => gzipSync(b, { level: 9 }).length;
 const dist = new URL("../dist/", import.meta.url);
 
-describe.skipIf(!existsSync(new URL("index.html", dist)))("Initial bundle (P2, P3, P8)", () => {
+const required = process.env.REQUIRE_BUILD === "1";
+
+describe("The size budgets run when CI requires them (M-8)", () => {
+  it.runIf(required)("web/dist has a build to measure", () => {
+    expect(existsSync(new URL("index.html", dist)), "REQUIRE_BUILD=1 but there is no web/dist/index.html").toBe(true);
+  });
+});
+
+describe.skipIf(!required && !existsSync(new URL("index.html", dist)))("Initial bundle (P2, P3, P8)", () => {
   const html = existsSync(new URL("index.html", dist)) ? readFileSync(new URL("index.html", dist), "utf8") : "";
   const entry = [...html.matchAll(/(?:src|href)="\.\/(assets\/[^"]+\.(?:js|css))"/g)].map((m) => m[1]);
   const read = (p: string) => readFileSync(new URL(p, dist));
