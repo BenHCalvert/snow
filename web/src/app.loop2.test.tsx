@@ -1,5 +1,6 @@
 // App fixes from the loop-2 review: NRCS Retry backs off during an outage (UGC2-5), the forecast ranking says it's
-// loading while forecast.json loads (CC2-7), and the open site gets the Refresh count it was opened at (CC2-2). App
+// loading while forecast.json loads (CC2-7), the open site gets the Refresh count it was opened at (CC2-2), and the
+// first live fetch and the detail-code prefetch wait for the first map (O13, O14). App
 // runs on the hook harness (test/hooks-harness.ts) with the network stubbed; the map and the detail view are kept as
 // elements.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -11,7 +12,12 @@ vi.mock("react", async (orig) => ({
   ...(await import("./test/hooks-harness")).hooks,
 }));
 vi.mock("./components/SnowMap", () => ({ default: function SnowMap() { return null; } }));
-vi.mock("./components/SiteDetail", () => ({ default: function SiteDetail() { return null; } }));
+const detailCode = { loads: 0 };
+/** The detail view's module, counting each time its code is loaded. */
+const detailModule = () => {
+  detailCode.loads++;
+  return { default: function SiteDetail() { return null; } };
+};
 
 const NRCS = "wcc.sc.egov.usda.gov";
 const station = (i: number, over: Partial<Station> = {}): Station => ({
@@ -37,7 +43,7 @@ const nrcsOk = (url: string) =>
   })));
 
 type Route = (url: string) => Promise<Response> | undefined;
-async function open(search: string, o: { route?: Route; stations?: unknown; hubs?: Hub[] } = {}): Promise<Harness> {
+async function open(search: string, o: { route?: Route; stations?: unknown; hubs?: Hub[]; wait?: number } = {}): Promise<Harness> {
   vi.stubGlobal("location", { search });
   vi.stubGlobal("history", { replaceState: (_: unknown, __: string, u: string) => replaced.push(u) });
   vi.stubGlobal("fetch", vi.fn((input: string) => {
@@ -52,9 +58,11 @@ async function open(search: string, o: { route?: Route; stations?: unknown; hubs
     return respond({}, 404);
   }));
   vi.resetModules();
+  detailCode.loads = 0;
+  vi.doMock("./components/SiteDetail", detailModule); // registered again, so each test counts its own loads
   const { default: App } = await import("./App");
   const h = mount(App, {});
-  await h.settle(500);
+  await h.settle(o.wait ?? 500);
   return h;
 }
 
@@ -152,5 +160,53 @@ describe("Refresh count at open (CC2-2)", () => {
     await h.settle(61_000);
     await click(h, refresh(h));
     expect(byName(h, "SiteDetail")[0].props).toMatchObject({ refreshTick: 2, openTick: 1 });
+  });
+});
+
+describe("The first map gets the link to itself (O13, O14)", () => {
+  const map = (h: Harness, state: string) => {
+    (byName(h, "SnowMap")[0].props.onState as (s: string) => void)(state);
+    h.flush();
+  };
+
+  it("live readings wait for the first map to draw, and the detail code for it to settle", async () => {
+    const h = await open("?from=boise&hours=4&metric=depth", { wait: 0 });
+    map(h, "drawing");
+    await h.settle(3000);
+    expect(nrcsCalls()).toHaveLength(0);
+    expect(detailCode.loads).toBe(0);
+    map(h, "drawn");
+    await h.settle(500);
+    expect(nrcsCalls()).toHaveLength(1);
+    expect(detailCode.loads).toBe(0);
+    map(h, "idle");
+    await h.settle(10);
+    expect(detailCode.loads).toBe(1);
+  });
+
+  it("a map that never finishes drawing holds live readings for at most 4 s and the detail code for 10 s", async () => {
+    const h = await open("?from=boise&hours=4&metric=depth", { wait: 0 });
+    map(h, "drawing");
+    await h.settle(3500);
+    expect(nrcsCalls()).toHaveLength(0);
+    await h.settle(1000);
+    expect(nrcsCalls()).toHaveLength(1);
+    await h.settle(6000);
+    expect(detailCode.loads).toBe(1);
+  });
+
+  it("a map that fails doesn't hold anything back", async () => {
+    const h = await open("?from=boise&hours=4&metric=depth", { wait: 0 });
+    map(h, "failed");
+    await h.settle(500);
+    expect(nrcsCalls()).toHaveLength(1);
+    expect(detailCode.loads).toBe(1);
+  });
+
+  it("a shared link to a site starts downloading the detail code at once (O15)", async () => {
+    const h = await open("?from=boise&hours=4&metric=depth&site=1:ID:SNTL", { wait: 0 });
+    map(h, "drawing");
+    await h.settle(10);
+    expect(detailCode.loads).toBe(1);
   });
 });

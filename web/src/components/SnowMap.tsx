@@ -10,21 +10,30 @@ const STYLE = "https://tiles.openfreemap.org/styles/positron";
 const TERRAIN_TILES = "https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png";
 const MARKER_OUTLINE = "#1d2329";
 
+/** How far the map has got: "drawing" once created, "drawn" at its first complete render (markers are on), "idle"
+ *  once that view's tiles are all in, "failed" with no WebGL or when the basemap style can't load. */
+export type MapState = "drawing" | "drawn" | "idle" | "failed";
+
 type Props = {
   hub: Hub;
   sites: Reachable[];
   metric: MetricKey;
   selected: string | null;
   onSelect: (t: string) => void;
+  onState?: (s: MapState) => void;
 };
 
-export default function SnowMap({ hub, sites, metric, selected, onSelect }: Props) {
+export default function SnowMap({ hub, sites, metric, selected, onSelect, onState }: Props) {
   const el = useRef<HTMLDivElement>(null);
   const map = useRef<MlMap | null>(null);
   const ready = useRef(false);
   const onSelectRef = useRef(onSelect);
   onSelectRef.current = onSelect;
+  const onStateRef = useRef(onState);
+  onStateRef.current = onState;
   const [noMap, setNoMap] = useState(false);
+  const [down, setDown] = useState(false); // the basemap didn't load
+
 
   useEffect(() => {
     let m: MlMap;
@@ -34,8 +43,18 @@ export default function SnowMap({ hub, sites, metric, selected, onSelect }: Prop
       // No WebGL (turned off, old GPU, some headless browsers): keep the list and details working without the map.
       console.warn("Map unavailable", e);
       setNoMap(true);
+      onStateRef.current?.("failed");
       return;
     }
+    onStateRef.current?.("drawing");
+    // Before the first draw, an error means the basemap (style, sprite or tiles) didn't load: say so over the blank
+    // map; the list keeps working (F35, SRE2-5). Later errors (a missing tile) leave the drawn map as it is.
+    m.on("error", (e) => {
+      if (ready.current) return;
+      console.warn("The basemap didn't load.", e.error);
+      setDown(true);
+      onStateRef.current?.("failed");
+    });
     m.addControl(new maplibregl.AttributionControl({ compact: true }), "bottom-right");
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     m.on("load", () => {
@@ -91,7 +110,10 @@ export default function SnowMap({ hub, sites, metric, selected, onSelect }: Prop
       m.on("mouseenter", "sites", () => (m.getCanvas().style.cursor = "pointer"));
       m.on("mouseleave", "sites", () => (m.getCanvas().style.cursor = ""));
       ready.current = true;
+      setDown(false);
       m.fire("data-ready");
+      onStateRef.current?.("drawn");
+      m.once("idle", () => onStateRef.current?.("idle"));
     });
     map.current = m;
     return () => m.remove();
@@ -134,6 +156,7 @@ export default function SnowMap({ hub, sites, metric, selected, onSelect }: Prop
   return (
     <div ref={el} className="map" aria-label="Map of SNOTEL sites">
       {noMap && <p className="map-off muted">The map needs WebGL, which this browser has turned off. The list still works.</p>}
+      {down && !noMap && <p className="map-off muted">The map couldn't load: the map service didn't answer. The list still works.</p>}
     </div>
   );
 }

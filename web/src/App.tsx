@@ -1,11 +1,11 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import SnowMap from "./components/SnowMap";
+import SnowMap, { type MapState } from "./components/SnowMap";
 import ErrorBoundary from "./components/ErrorBoundary";
 import type { Props as SiteDetailProps } from "./components/SiteDetail";
 import { METRICS, colorFor, rankValue } from "./metrics";
 import { applyLive, fetchLive, freshness, stationDay, stdOffsetHours, type Live } from "./live";
 import { next72, siteOf, usable, type ForecastIndex } from "./forecast";
-import { checkSnapshot, getJson, HOURS, parseHours } from "./data";
+import { checkSnapshot, DATA_TIMEOUT_MS, getJson, HOURS, parseHours } from "./data";
 import type { Hub, Meta, MetricKey, Reachable, Station } from "./types";
 
 // State lives in the URL so any view can be shared: ?from=boise&hours=3&metric=pctMed&site=637:ID:SNTL
@@ -25,20 +25,71 @@ const NO_FORECAST: ForecastIndex = { status: "unavailable", reason: "forecast.js
 /** Whether hub `h` reaches station `t` within `hours`. */
 const within = (h: Hub, t: string, hours: number) => typeof h.drive[t] === "number" && h.drive[t] <= hours;
 
+/** Live NRCS readings wait for the first map to draw, so they don't compete with its tiles on a slow link (O14), but
+ *  never longer than this after the snapshot is in. */
+const MAP_WAIT_MS = 4000;
+/** Past this, the detail view's loading message says the connection is slow. */
+const DETAIL_SLOW_MS = 8000;
+
 // The detail view (and Recharts with it) loads on demand, so the first map doesn't wait for it (P2, P3).
-const loadSiteDetail = () => import("./components/SiteDetail");
-const LazySiteDetail = lazy(loadSiteDetail);
+type DetailModule = typeof import("./components/SiteDetail");
+let detailCode: Promise<DetailModule> | null = null;
+/** The detail view's code, downloaded once and shared by the prefetch and every open. A download that fails or
+ *  hangs past DATA_TIMEOUT_MS is forgotten, so the next open tries again instead of failing for the rest of the
+ *  session (CC2-1, CC2-6). */
+function loadSiteDetail(): Promise<DetailModule> {
+  if (!detailCode) {
+    const p = new Promise<DetailModule>((resolve, reject) => {
+      const id = setTimeout(() => reject(new Error("the detail view's code timed out")), DATA_TIMEOUT_MS);
+      import("./components/SiteDetail").then(
+        (m) => (clearTimeout(id), resolve(m)),
+        (e) => (clearTimeout(id), reject(e)),
+      );
+    });
+    detailCode = p;
+    p.catch(() => {
+      if (detailCode !== p) return;
+      detailCode = null;
+      LazySiteDetail = lazy(loadSiteDetail); // React.lazy keeps a failure for good, so the next render gets a fresh one
+    });
+  }
+  return detailCode;
+}
+let LazySiteDetail = lazy(loadSiteDetail);
+// A shared link to a site needs the detail view at once: start its download alongside the data (O15).
+if (params.get("site")) loadSiteDetail().catch(() => {});
+
+/** Shown while the detail view's code downloads: the way back stays available, and a slow download says so. */
+function DetailLoading({ onClose }: { onClose: () => void }) {
+  const [slow, setSlow] = useState(false);
+  useEffect(() => {
+    const id = setTimeout(() => setSlow(true), DETAIL_SLOW_MS);
+    return () => clearTimeout(id);
+  }, []);
+  return (
+    <section className="detail" aria-busy="true">
+      <header>
+        <p className="muted">{slow ? "Still loading this site's details. The connection seems slow." : "Loading…"}</p>
+        <button className="close" onClick={onClose} aria-label="Close details">×</button>
+      </header>
+    </section>
+  );
+}
+
 function SiteDetail(props: SiteDetailProps) {
+  const [attempt, setAttempt] = useState(0); // "Try again" remounts the boundary, which loads the code again
   return (
     <ErrorBoundary
+      key={attempt}
       fallback={
         <section className="detail">
-          <p className="muted">Couldn't show this site's details.</p>
+          <p className="muted">Couldn't show this site's details. Check your connection and try again.</p>
+          <button className="linkish" onClick={() => setAttempt((n) => n + 1)}>Try again</button>{" "}
           <button className="linkish" onClick={props.onClose}>Back to the list</button>
         </section>
       }
     >
-      <Suspense fallback={<p className="muted">Loading…</p>}>
+      <Suspense fallback={<DetailLoading onClose={props.onClose} />}>
         <LazySiteDetail {...props} />
       </Suspense>
     </ErrorBoundary>
@@ -63,6 +114,8 @@ export default function App() {
   const requested = useRef(new Set<string>()); // triplets fetched or in flight, so range changes only fetch new ones
   const failedAt = useRef(new Map<string, number>()); // when each triplet's last fetch failed
   const failures = useRef(new Map<string, number>()); // failed fetches in a row, per triplet
+  const [mapState, setMapState] = useState<MapState | "none">("none"); // "none": no map has reported (yet)
+  const [mapWaitOver, setMapWaitOver] = useState(false);
 
   useEffect(() => {
     const get = (f: string) => getJson(`./data/${f}`);
@@ -83,13 +136,22 @@ export default function App() {
       .catch(() => setForecast(NO_FORECAST));
   }, []);
 
-  // Fetch the detail view's code once the page is up, so opening a site doesn't wait for it.
+  // Fetch the detail view's code once the page is up, so opening a site doesn't wait for it: as soon as the first map
+  // has finished drawing, so it doesn't compete with the map's tiles (O13); after 2 s if no map reported; after 10 s
+  // while the map is still drawing.
   const loaded = hubs.length > 0;
   useEffect(() => {
     if (!loaded) return;
-    const id = setTimeout(() => void loadSiteDetail().catch(() => {}), 2000);
+    const wait = mapState === "idle" || mapState === "failed" ? 0 : mapState === "none" ? 2000 : 10_000;
+    const id = setTimeout(() => void loadSiteDetail().catch(() => {}), wait);
+    return () => clearTimeout(id);
+  }, [loaded, mapState]);
+  useEffect(() => {
+    if (!loaded) return;
+    const id = setTimeout(() => setMapWaitOver(true), MAP_WAIT_MS);
     return () => clearTimeout(id);
   }, [loaded]);
+  const holdLive = mapState === "drawing" && !mapWaitOver;
 
   // Keep the "updated X ago" label current.
   useEffect(() => {
@@ -140,14 +202,16 @@ export default function App() {
 
   // Pull live hourly readings for stations that come into range (on open, and when the hub or drive time changes).
   // Debounced so dragging the slider sends one request, not one per step. Stations that just failed wait for
-  // FAILED_BACKOFF_MS or a Retry, so nudging the slider during an NRCS outage doesn't resend them every time.
+  // FAILED_BACKOFF_MS or a Retry, so nudging the slider during an NRCS outage doesn't resend them every time. The
+  // first fetch waits for the first map to draw (holdLive).
   useEffect(() => {
+    if (holdLive) return;
     const id = setTimeout(() => {
       const now = Date.now();
       loadLive(inRange.filter((t) => !requested.current.has(t) && !(now - (failedAt.current.get(t) ?? -Infinity) < FAILED_BACKOFF_MS)));
     }, 400);
     return () => clearTimeout(id);
-  }, [inRange, loadLive]);
+  }, [inRange, loadLive, holdLive]);
 
   // "Stale" counts the station's own days, as the pipeline does (C37): stations keep Pacific or Mountain standard
   // time, so these two dates advance past each midnight with the label's clock.
@@ -305,7 +369,7 @@ export default function App() {
 
       <main>
         <ErrorBoundary fallback={<p className="map-off muted">The map couldn't be drawn. The list still works.</p>}>
-          <SnowMap hub={hub} sites={reachable} metric={metric} selected={selected} onSelect={setSelected} />
+          <SnowMap hub={hub} sites={reachable} metric={metric} selected={selected} onSelect={setSelected} onState={setMapState} />
         </ErrorBoundary>
       </main>
     </div>
