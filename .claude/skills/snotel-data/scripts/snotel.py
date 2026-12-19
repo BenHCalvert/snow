@@ -9,7 +9,7 @@ Subcommands:
 Data source: NRCS AWDB REST API (https://wcc.sc.egov.usda.gov/awdbRestApi/).
 Drive times: public OSRM demo server (router.project-osrm.org), summer road routing.
 """
-import argparse, csv, json, math, sys, time, urllib.parse, urllib.request
+import argparse, csv, json, math, re, sys, time, urllib.error, urllib.parse, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, timedelta
 
@@ -19,15 +19,33 @@ UA = {"User-Agent": "snotel-data-skill/1.0"}
 
 
 def get_json(url, timeout=60, tries=3):
+    """GET and parse JSON, retrying network errors and 5xx. A 4xx (a bad request) is raised at once: asking again
+    won't change the answer."""
     for i in range(tries):
         try:
             req = urllib.request.Request(url, headers=UA)
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return json.load(r)
-        except Exception:
-            if i == tries - 1:
+        except Exception as e:
+            client_error = isinstance(e, urllib.error.HTTPError) and 400 <= e.code < 500 and e.code != 429
+            if client_error or i == tries - 1:
                 raise
             time.sleep(2 * (i + 1))
+
+
+def error_text(e):
+    """One line for the user: what failed and, for an HTTP error, what the server said (bounded)."""
+    if isinstance(e, urllib.error.HTTPError):
+        try:
+            said = e.read(2000).decode("utf-8", "replace")
+        except Exception:
+            said = ""
+        said = " ".join("".join(c if c.isprintable() else " " for c in said).split())[:300]
+        host = urllib.parse.urlsplit(e.url or "").hostname or "the server"
+        return f"{host} answered HTTP {e.code} {e.reason}" + (f": {said}" if said else "")
+    if isinstance(e, urllib.error.URLError):
+        return f"couldn't reach the server: {e.reason}"
+    return f"{type(e).__name__}: {e}"
 
 
 def stations(state="*", network="SNTL"):
@@ -102,7 +120,8 @@ def cmd_find(a):
 
 
 def cmd_data(a):
-    els = [e.strip().upper() for e in a.elements.split(",") if e.strip()]  # NRCS answers in upper case
+    # NRCS answers in upper case; asking for an element twice would give two columns with the same name.
+    els = list(dict.fromkeys(e.strip().upper() for e in a.elements.split(",") if e.strip()))
     data = fetch(a.triplets, els, a.start, a.end, a.duration, a.median)
     rows = []
     for t, d in data.items():
@@ -177,7 +196,14 @@ def main():
     for sp in (f, d, n):
         sp.add_argument("--out", help="also write CSV to this path")
     a = p.parse_args()
-    {"find": cmd_find, "data": cmd_data, "near": cmd_near}[a.cmd](a)
+    iso = re.compile(r"\d{4}-\d{2}-\d{2}")
+    if a.cmd == "data" and iso.match(a.start) and iso.match(a.end) and a.start[:10] > a.end[:10]:
+        d.error(f"--start {a.start} is after --end {a.end}")
+    try:
+        {"find": cmd_find, "data": cmd_data, "near": cmd_near}[a.cmd](a)
+    except (urllib.error.URLError, OSError, ValueError) as e:  # HTTPError is a URLError; timeouts are OSErrors
+        print(f"error: {error_text(e)}", file=sys.stderr)
+        sys.exit(1)
 
 
 if __name__ == "__main__":
