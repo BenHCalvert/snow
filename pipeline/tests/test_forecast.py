@@ -208,6 +208,9 @@ class Build(unittest.TestCase):
         self.out = pathlib.Path(self.tmp.name) / "data"
         self.cache = pathlib.Path(self.tmp.name) / "cache"
         self.out.mkdir()
+        self.cache.mkdir()  # today's call ledger, as the Action's cache restores it (a run without one fetches no history)
+        (self.cache / "ledger.json").write_text(json.dumps({"day": self.NOW.date().isoformat(), "calls": 0,
+                                                            "history_tries": 0}))
         (self.out / "stations.json").write_text(json.dumps([STATION, {**STATION, "t": "1:OR:SNTL", "st": "OR"}]))
         self.calls = []
         self._log, bf.log = bf.log, lambda m: None

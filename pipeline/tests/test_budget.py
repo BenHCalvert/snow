@@ -122,8 +122,11 @@ class Day:
         self.cache = self.root / "cache"
         if warm:
             self.cache.mkdir()
+            # Written by yesterday's last scheduled run (21:17), as the cache restores it at today's first run.
             (self.cache / "ledger.json").write_text(json.dumps({"day": (DAY - timedelta(days=1)).date().isoformat(),
-                                                                "calls": 4000.0, "history_tries": 1}))
+                                                                "calls": 4000.0, "history_tries": 1,
+                                                                "saved": (DAY - timedelta(hours=2, minutes=43)
+                                                                          ).isoformat()}))
         self.clock = Clock()
         fake.clock = self.clock
         real_get, real_budget = om.get, om.Budget

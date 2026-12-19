@@ -23,6 +23,9 @@ UA = {"User-Agent": "snow-within-reach/0.2 (+https://github.com/BenHCalvert/snow
 COMMON = {"temperature_unit": "fahrenheit", "precipitation_unit": "inch", "timezone": "GMT"}
 
 
+CAP_REACHED = "call cap reached"  # in the error text when the run's call cap stops a request
+
+
 class OpenMeteoError(Exception):
     """A request that failed after retries, or one not worth retrying (the daily limit). `stop` means the rest of
     this run's requests would fail the same way (a daily or hourly limit, the run's call cap or deadline)."""
@@ -61,7 +64,7 @@ class Budget:
 
     def wait_for(self, weight):
         if self.cap is not None and self.total + weight > self.cap:
-            raise OpenMeteoError(f"call cap reached ({self.total:.0f} of {self.cap:.0f} calls)", stop=True)
+            raise OpenMeteoError(f"{CAP_REACHED} ({self.total:.0f} of {self.cap:.0f} calls)", stop=True)
         while True:
             if self.time_left() <= 0:
                 raise OpenMeteoError("out of time for this run", stop=True)
