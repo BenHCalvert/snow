@@ -11,6 +11,7 @@ uses deadlines of a few seconds, so the file runs in well under a minute.
 import json
 import os
 import pathlib
+import re
 import signal
 import socket
 import subprocess
@@ -197,6 +198,42 @@ class StepStoppedFromOutside(Base):
                 proc.send_signal(sig)
                 out, err = proc.communicate(timeout=10)
                 self.assertEqual(self.index()["status"], "stale", err)
+
+    def run_like_the_runner(self, py):
+        """The forecast step's `run:` line from deploy.yml, as the runner runs it (`bash -eo pipefail <file>`), with
+        `python pipeline/build_forecast.py` replaced by `py` and the time limits scaled down to seconds; then the
+        workflow's ensure step. Returns the forecast.json the site would deploy with."""
+        wf = (HERE.parents[1] / ".github" / "workflows" / "deploy.yml").read_text()
+        step = wf.split("- name: Build forecast")[1].split("\n      - ")[0]
+        run = re.search(r"run: (.+)", step).group(1)
+        run = re.sub(r"--kill-after=\d+s \d+m", "--kill-after=1s 2s", run)
+        run = run.replace("python pipeline/build_forecast.py", f"{sys.executable} {py}")
+        script = self.dir / "step.sh"
+        script.write_text(run + "\n")
+        t0 = time.monotonic()
+        subprocess.run(["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)], timeout=30,
+                       env={**os.environ, "FAKE_ENGINE_MODE": "ok"}, capture_output=True)
+        self.assertLess(time.monotonic() - t0, 6)
+        orphans = subprocess.run(["pgrep", "-f", str(py)], capture_output=True, text=True).stdout.split()
+        self.assertEqual(orphans, [], "nothing from the step is left running while the cache is saved")
+        self.assertRegex(wf, r"run: python pipeline/build_forecast\.py --ensure\n")
+        subprocess.run([sys.executable, str(HERE.parent / "build_forecast.py"), "--ensure", "--out", str(self.out),
+                        "--cache", str(self.cache)], check=True, capture_output=True, timeout=30)
+        return self.index()
+
+    def test_the_workflow_stops_a_stuck_step_and_republishes_last_good(self):
+        """The runner signals only the step's shell on a step timeout, so a stuck python would be orphaned (the
+        loop-2 SRE repro). `timeout` in the step stops python first, and python falls back on SIGTERM."""
+        self.start_step(hard_seconds=600).kill()  # writes step.py and starts the trickling server
+        (self.out / "forecast.json").unlink(missing_ok=True)
+        index = self.run_like_the_runner(self.dir / "step.py")
+        self.assertEqual((index["status"], index["staleReason"]), ("stale", "the forecast step was stopped (SIGTERM)"))
+
+    def test_the_workflow_kills_an_unresponsive_step_and_ensure_republishes_last_good(self):
+        py = self.dir / "deaf.py"
+        py.write_text("import signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(60)\n")
+        index = self.run_like_the_runner(py)
+        self.assertEqual((index["status"], index["staleReason"]), ("stale", "the forecast step did not finish"))
 
     def test_ensure_republishes_last_good_when_the_step_left_nothing(self):
         self.assertEqual(bf.ensure(self.cache, self.out, datetime.now(timezone.utc)), "stale")
