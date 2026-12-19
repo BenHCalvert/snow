@@ -53,10 +53,12 @@ pub fn observed(input: &ObsInput) -> BTreeMap<i64, ObsDay> {
             }
         }
     }
-    for (&d, &t) in &tmax {
+    // Temperatures beyond US records are a bad sensor, not weather: treated as missing.
+    let plausible = |t: f64| (-80.0..=130.0).contains(&t);
+    for (&d, &t) in tmax.iter().filter(|(_, t)| plausible(**t)) {
         out.entry(d).or_default().tmax = Some(t);
     }
-    for (&d, &t) in &tmin {
+    for (&d, &t) in tmin.iter().filter(|(_, t)| plausible(**t)) {
         out.entry(d).or_default().tmin = Some(t);
     }
     out

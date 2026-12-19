@@ -17,6 +17,7 @@ pub mod calls;
 pub mod daily;
 pub mod eval;
 pub mod hourly;
+pub mod input;
 pub mod model;
 pub mod obs;
 pub mod publish;

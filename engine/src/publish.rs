@@ -2,6 +2,7 @@
 //! station. This is what the CLI runs in the scheduled job.
 
 use std::collections::BTreeMap;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -11,6 +12,7 @@ use crate::eval::{
     score_points, score_variant, variants, walk_forward_all, BlendScore, Point, StationRecord, VariantScore,
 };
 use crate::hourly::{forecast_from_open_meteo, history_from_open_meteo, Hourly};
+use crate::input::sanitize_json;
 use crate::model::{Model, MODELS};
 use crate::obs::{observed, ObsDay, ObsInput};
 use crate::time::{date_string, local_day, parse_utc, utc_string, HOUR};
@@ -54,6 +56,58 @@ pub struct BuildInput {
     #[serde(default)]
     pub bias_correct: bool,
     pub stations: Vec<StationInput>,
+    /// Stations that [`parse_input`] couldn't read, with the reason. They are listed in `failed`.
+    #[serde(skip)]
+    pub rejected: BTreeMap<String, String>,
+}
+
+/// The longest verification window accepted, in days.
+pub const MAX_WINDOW_DAYS: i64 = 366;
+/// A station's standard-time UTC offset must be within this many hours.
+const MAX_OFFSET_H: i64 = 18;
+/// Keys in `failed` for stations without a usable triplet are cut to this length.
+const MAX_KEY_CHARS: usize = 64;
+
+/// Read the CLI's input file. Each station is read on its own, so one malformed station (a missing field, a
+/// wrong type) is listed in `failed` instead of failing the whole build. Before parsing, the bare `NaN` /
+/// `Infinity` tokens Python's `json` module writes become `null`, and values nested deeper than anything the
+/// engine reads are replaced by `null` (see [`sanitize_json`]).
+pub fn parse_input(raw: &str) -> Result<BuildInput, String> {
+    let mut v: Value = serde_json::from_str(&sanitize_json(raw)).map_err(|e| e.to_string())?;
+    let stations = match v.get_mut("stations").map(Value::take) {
+        Some(Value::Array(a)) => a,
+        _ => return Err("missing field `stations`".into()),
+    };
+    v["stations"] = Value::Array(vec![]);
+    let mut input: BuildInput = serde_json::from_value(v).map_err(|e| e.to_string())?;
+    for (i, s) in stations.into_iter().enumerate() {
+        let key = s
+            .get("t")
+            .and_then(Value::as_str)
+            .map(|t| t.chars().take(MAX_KEY_CHARS).collect())
+            .unwrap_or_else(|| format!("stations[{i}]"));
+        match serde_json::from_value::<StationInput>(s) {
+            Ok(st) => input.stations.push(st),
+            Err(e) => {
+                input.rejected.insert(key, format!("bad station input: {e}"));
+            }
+        }
+    }
+    Ok(input)
+}
+
+/// A SNOTEL triplet as the engine accepts it: `<digits>:<two capital letters>:SNTL`, e.g. "490:ID:SNTL". It names
+/// the station's detail file, so nothing else may reach a file name.
+pub fn valid_triplet(t: &str) -> bool {
+    let mut parts = t.split(':');
+    let (Some(id), Some(st), Some(net), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    (1..=10).contains(&id.len())
+        && id.bytes().all(|b| b.is_ascii_digit())
+        && st.len() == 2
+        && st.bytes().all(|b| b.is_ascii_uppercase())
+        && net == "SNTL"
 }
 
 /// One row of a station's model leaderboard.
@@ -166,18 +220,46 @@ struct Prepared<'a> {
 }
 
 fn prepare(s: &StationInput, now: i64, window_days: i64) -> Result<Prepared<'_>, String> {
+    if !valid_triplet(&s.t) {
+        return Err("invalid station triplet (expected e.g. 490:ID:SNTL)".into());
+    }
+    if s.offset_h.abs() > MAX_OFFSET_H {
+        return Err(format!("bad offset_h {}", s.offset_h));
+    }
     let off = s.offset_h * HOUR;
     let fc = s.forecast.as_ref().ok_or("no forecast")?;
     let hourly = forecast_from_open_meteo(fc, off)?;
     let today = local_day(now, off);
     let obs = s.obs.as_ref().map(observed).unwrap_or_default();
-    let (hist, warning) = match s.history.as_ref().map(|h| history_from_open_meteo(h, off, MAX_GRADED_LEAD)) {
+    let (hist, warning) = match s
+        .history
+        .as_ref()
+        .map(|h| history_from_open_meteo(h, off, MAX_GRADED_LEAD, history_hours(window_days)))
+    {
         Some(Ok(h)) => (history_days(&h, off), None),
         Some(Err(e)) => (Default::default(), Some(format!("history unusable, using prior weights: {e}"))),
         None => (Default::default(), None),
     };
     let skill = score(&obs, &hist, |d| d >= today - window_days && d < today);
     Ok(Prepared { input: s, off, today, hourly, obs, hist, skill, warning })
+}
+
+/// Longest history time axis accepted: the pipeline asks for the window plus a day each side (UTC dates);
+/// allow a week of slack.
+fn history_hours(window_days: i64) -> usize {
+    (window_days as usize + 7) * 24
+}
+
+/// Run `f` for one station, turning a panic into that station's error so it can never abort the whole build.
+fn isolated<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|e| {
+        let msg = e
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| e.downcast_ref::<&str>().map(|s| s.to_string()))
+            .unwrap_or_default();
+        Err(format!("engine error: {msg}"))
+    })
 }
 
 fn finish(p: Prepared, now: i64, window_days: i64, cfg: Config, regional: Option<&Skill>) -> Detail {
@@ -223,18 +305,22 @@ fn finish(p: Prepared, now: i64, window_days: i64, cfg: Config, regional: Option
     }
 }
 
-/// Build the index and every station's detail. Stations that fail are listed in `failed`, never fatal.
+/// Build the index and every station's detail. Stations that fail are listed in `failed`, never fatal; a build
+/// where no station succeeds is an error, so it is never published as `ok`.
 ///
 /// Two passes: grade every station, pool the records into a regional one, then weight each station (shrunk
 /// toward the regional record when the config pools) and blend.
 pub fn build(input: &BuildInput) -> Result<(Index, Vec<Detail>), String> {
     let now = parse_utc(&input.built).ok_or("bad built time")?;
+    if !(1..=MAX_WINDOW_DAYS).contains(&input.window_days) {
+        return Err(format!("window_days must be 1 to {MAX_WINDOW_DAYS}"));
+    }
     let cfg = Config { bias_correct: input.bias_correct, ..Default::default() };
-    let mut failed = BTreeMap::new();
+    let mut failed = input.rejected.clone();
     let mut warnings = BTreeMap::new();
     let mut prepared = Vec::new();
     for s in &input.stations {
-        match prepare(s, now, input.window_days) {
+        match isolated(|| prepare(s, now, input.window_days)) {
             Ok(p) => {
                 if let Some(w) = &p.warning {
                     warnings.insert(s.t.clone(), w.clone());
@@ -267,7 +353,20 @@ pub fn build(input: &BuildInput) -> Result<(Index, Vec<Detail>), String> {
     drop(records);
 
     let regional = cfg.regional.then_some(&region);
-    let details: Vec<Detail> = prepared.into_iter().map(|p| finish(p, now, input.window_days, cfg, regional)).collect();
+    let mut details = Vec::new();
+    for p in prepared {
+        let t = p.input.t.clone();
+        match isolated(|| Ok(finish(p, now, input.window_days, cfg, regional))) {
+            Ok(d) => details.push(d),
+            Err(e) => {
+                failed.insert(t, e);
+            }
+        }
+    }
+    if details.is_empty() {
+        let first = failed.iter().next().map(|(t, e)| format!("; first: {t}: {e}")).unwrap_or_default();
+        return Err(format!("no station could be built ({} failed{first})", failed.len()));
+    }
     let window = details.iter().find_map(|d| d.graded.clone());
     let mut top_at: BTreeMap<String, u32> = BTreeMap::new();
     for d in &details {
@@ -331,8 +430,11 @@ pub fn build(input: &BuildInput) -> Result<(Index, Vec<Detail>), String> {
     Ok((index, details))
 }
 
-/// File name for a station's detail: "490_ID.json", like the season series files.
+/// File name for a station's detail: "490_ID.json", like the season series files. [`build`] only publishes
+/// stations with a [valid triplet](valid_triplet); as a second guard, only ASCII letters and digits of the
+/// triplet reach the name, so it is always a bare file name inside the output directory.
 pub fn detail_file(triplet: &str) -> String {
+    let clean = |s: Option<&str>| s.unwrap_or("").chars().filter(char::is_ascii_alphanumeric).collect::<String>();
     let mut parts = triplet.split(':');
-    format!("{}_{}.json", parts.next().unwrap_or(""), parts.next().unwrap_or(""))
+    format!("{}_{}.json", clean(parts.next()), clean(parts.next()))
 }
