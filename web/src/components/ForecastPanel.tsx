@@ -232,7 +232,7 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
     _day: d,
   }));
   // Days are named from the station's date now, not the build's, so "Today" is right after midnight (SA-1).
-  const today = detail?.ctx ? stationToday(now, detail.ctx.offset) : undefined;
+  const today = Number.isFinite(detail?.ctx?.offset) ? stationToday(now, detail!.ctx.offset) : undefined;
   const label = (d: Day) => dayLabel(d.date, d.lead, today);
   const tomorrow = today ? blend?.days.find((d) => d.date === addDays(today, 1)) : blend?.days[1];
   const loadingDays = (blend?.days ?? []).filter((d) => d.tags.includes(WIND_LOADING));

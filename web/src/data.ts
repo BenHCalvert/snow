@@ -29,14 +29,18 @@ const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object
 const inRange = (v: unknown, lim: number): v is number => typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= lim;
 const hasPlace = (v: Record<string, unknown>) => inRange(v.lat, 90) && inRange(v.lon, 180);
 
-/** Stations MapLibre can place; any other record is skipped so one bad station can't take the map down. */
+/** Stations the page can list and MapLibre can place; any other record is skipped, so one bad station can't take
+ *  the map or the list down. */
 export function validStations(list: unknown[]): Station[] {
-  return list.filter((s): s is Station => isObj(s) && typeof s.t === "string" && hasPlace(s));
+  return list.filter(
+    (s): s is Station =>
+      isObj(s) && typeof s.t === "string" && typeof s.name === "string" && typeof s.st === "string" && inRange(s.elev, 30_000) && hasPlace(s),
+  );
 }
 
-/** Hubs with a place and a drive-time table. */
+/** Hubs with a name, a place and a drive-time table. */
 export function validHubs(list: unknown[]): Hub[] {
-  return list.filter((h): h is Hub => isObj(h) && typeof h.id === "string" && hasPlace(h) && isObj(h.drive));
+  return list.filter((h): h is Hub => isObj(h) && typeof h.id === "string" && typeof h.name === "string" && hasPlace(h) && isObj(h.drive));
 }
 
 export type Snapshot = { stations: Station[]; hubs: Hub[]; meta: Meta };

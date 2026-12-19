@@ -103,12 +103,13 @@ describe("Published JSON with the wrong shape (T12)", () => {
 });
 
 describe("Station coordinates reaching MapLibre (T5, H3)", () => {
-  const s = (t: string, lat: unknown, lon: unknown) => ({ t, name: t, st: "ID", lat, lon }) as unknown as Station;
+  const s = (t: string, lat: unknown, lon: unknown, over = {}) => ({ t, name: t, st: "ID", elev: 7000, lat, lon, ...over }) as unknown as Station;
   it("skips stations whose coordinates MapLibre would reject, and keeps the rest", () => {
     const list = [s("ok", 43.8, -115), s("lat91", 91, -115), s("nan", null, -115), s("lon", 44, -181), s("str", "44", -115)];
     expect(validStations(list).map((x) => x.t)).toEqual(["ok"]);
   });
-  it("skips records without a triplet", () => {
-    expect(validStations([{ name: "x", lat: 44, lon: -115 } as unknown as Station, null as unknown as Station])).toEqual([]);
+  it("skips records the list can't render: no triplet, a name that isn't text, no elevation", () => {
+    const bad = [{ name: "x", lat: 44, lon: -115 }, null, s("obj", 44, -115, { name: { html: "x" } }), s("elev", 44, -115, { elev: null })];
+    expect(validStations(bad as unknown as Station[])).toEqual([]);
   });
 });
