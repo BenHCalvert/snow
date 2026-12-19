@@ -1,5 +1,6 @@
 // The multi-model snow forecast: types for the engine's JSON, and the small pure helpers the UI needs.
 // The blending itself lives in the Rust engine (engine/), run here as WebAssembly (see engine.ts).
+import type { Engine } from "./engine";
 
 export type ModelMeta = { id: string; label: string; about: string };
 export type Graded = { from: string; to: string; days: number };
@@ -151,11 +152,30 @@ export function openMeteoUrl(s: { lat: number; lon: number; elev: number }, mode
 /** Longest upstream error text shown to the user (T11). */
 export const MAX_REASON = 200;
 
+/** A failed Open-Meteo request. `retryAfterMs` is the wait the server asked for, when it said so (and CORS lets the
+ *  page read the header). */
+export class OpenMeteoError extends Error {
+  constructor(message: string, readonly retryAfterMs: number | null = null) {
+    super(message);
+  }
+}
+
+/** Longest wait a Retry-After header is honored for, so a bogus header can't switch Refresh off for the session. */
+const MAX_RETRY_AFTER_MS = 3600_000;
+
+/** Retry-After as milliseconds (seconds, or an HTTP date), or null when missing or unreadable. */
+export function retryAfterMs(header: string | null, nowMs = Date.now()): number | null {
+  if (!header?.trim()) return null;
+  const secs = Number(header);
+  const ms = Number.isFinite(secs) ? secs * 1000 : Date.parse(header) - nowMs;
+  return Number.isFinite(ms) && ms > 0 ? Math.min(ms, MAX_RETRY_AFTER_MS) : null;
+}
+
 const abortError = () => new DOMException("The request was cancelled.", "AbortError");
 
 /** Fetch the latest run as raw JSON text (the engine parses it). Rejects with a readable reason of at most
- *  MAX_REASON characters, after `timeoutMs`, or when `signal` aborts. A signal that is already aborted sends
- *  nothing (CC2-5). */
+ *  MAX_REASON characters (an OpenMeteoError for an HTTP error), after `timeoutMs`, or when `signal` aborts. A
+ *  signal that is already aborted sends nothing (CC2-5). */
 export async function fetchOpenMeteo(url: string, timeoutMs = 20_000, signal?: AbortSignal): Promise<string> {
   if (signal?.aborted) throw abortError();
   const ctl = new AbortController();
@@ -173,13 +193,39 @@ export async function fetchOpenMeteo(url: string, timeoutMs = 20_000, signal?: A
       } catch {
         /* not JSON */
       }
-      throw new Error(clip(reason));
+      throw new OpenMeteoError(clip(reason), retryAfterMs(r.headers.get("Retry-After")));
     }
     return text;
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", abort);
   }
+}
+
+/** How far Open-Meteo's grid point may be from the station before the answer counts as another place's (ruling L5). */
+export const PLACE_TOLERANCE_DEG = 0.5;
+
+/** Whether an Open-Meteo answer is for this station. Open-Meteo echoes the grid point it used; like the pipeline
+ *  (openmeteo.same_place), an answer without coordinates can't be checked and passes, and text that isn't JSON is
+ *  left for the engine to reject. */
+export function samePlace(raw: string, s: { lat: number; lon: number }): boolean {
+  let body: unknown;
+  try {
+    body = JSON.parse(raw);
+  } catch {
+    return true;
+  }
+  if (typeof body !== "object" || body == null || Array.isArray(body)) return true;
+  const { latitude: lat, longitude: lon } = body as { latitude?: unknown; longitude?: unknown };
+  if (typeof lat !== "number" || typeof lon !== "number") return true;
+  return Math.abs(lat - s.lat) <= PLACE_TOLERANCE_DEG && Math.abs(lon - s.lon) <= PLACE_TOLERANCE_DEG;
+}
+
+/** The engine's hourly input from a raw Open-Meteo answer for station `s`; throws when the answer is for another
+ *  place (ruling L5, T10) or the engine can't read it. */
+export function readRun(eng: Pick<Engine, "fromOpenMeteo">, raw: string, s: { lat: number; lon: number }, offsetSeconds: number): Hourly {
+  if (!samePlace(raw, s)) throw new Error("Open-Meteo answered for another location");
+  return eng.fromOpenMeteo(raw, offsetSeconds);
 }
 
 /** Upstream text cut to MAX_REASON characters for display. */
@@ -262,10 +308,33 @@ export const WIND_LOADING = "Wind loading";
 
 export const labelOf = (models: ModelMeta[] | undefined, id: string) => models?.find((m) => m.id === id)?.label ?? id;
 
-/** One plain sentence about which models have verified best at this station. */
-export function boardSummary(board: BoardRow[], models: ModelMeta[] | undefined, graded: Graded | null): string {
+/** Why a "stale" index is stale, in a few words, from the reason the scheduled job published (W5, ruling Q6). The
+ *  job republishes the last good build when Open-Meteo fails, but also when the engine fails, the day's call cap is
+ *  reached, or the step runs out of time. */
+export function staleWhy(reason: string | undefined): string {
+  const r = (reason ?? "").toLowerCase();
+  if (!r) return "the last update didn't finish";
+  if (/^(engine|no station list|forecast step error)/.test(r)) return "the last update couldn't build the forecast";
+  if (/call cap/.test(r)) return "the last update reached its daily cap on weather-model calls";
+  if (/request limit/.test(r)) return "Open-Meteo's request limit was reached on the last update";
+  if (/out of time/.test(r)) return "the last update ran out of time";
+  return "Open-Meteo didn't answer the last update";
+}
+
+/** Whether the index carries a regional record (stations pooled), which stations without their own record are
+ *  weighted by (DECISIONS #14, C11). */
+export const hasRegionalRecord = (i: ForecastIndex | null) =>
+  Array.isArray(i?.skill?.models) && i.skill.models.some((m) => m.n > 0 && m.mae != null);
+
+/** One plain sentence about which models have verified best at this station. With `regional`, stations with little
+ *  or no record of their own are weighted by the record of every station combined, not the hand-set defaults. */
+export function boardSummary(board: BoardRow[], models: ModelMeta[] | undefined, graded: Graded | null, regional = false): string {
   const scored = board.filter((r) => r.n > 0 && r.mae != null);
-  if (!graded || scored.length < 2) return "No graded history yet, so models are weighted by their usual strengths.";
+  if (!graded || scored.length < 2) {
+    return regional
+      ? "No graded history yet at this station, so models are weighted by how they've done across all Idaho stations."
+      : "No graded history yet, so models are weighted by their usual strengths.";
+  }
   const best = [...scored].sort((a, b) => a.mae! - b.mae!).slice(0, 2).map((r) => labelOf(models, r.id));
   const thin = scored.reduce((n, r) => Math.max(n, r.n), 0) < 12;
   const skewed = scored
@@ -275,6 +344,6 @@ export function boardSummary(board: BoardRow[], models: ModelMeta[] | undefined,
     .map((r) => `${labelOf(models, r.id)} runs ${biasWords(r.bias)}`);
   const parts = [`Closest to this gauge lately: ${best.join(" and ")}.`];
   if (skewed.length) parts.push(`${skewed.join(", ")}.`);
-  if (thin) parts.push("Few wet days so far, so weights stay near the defaults.");
+  if (thin) parts.push(regional ? "Few wet days so far, so weights lean on the record across all Idaho stations." : "Few wet days so far, so weights stay near the defaults.");
   return parts.join(" ");
 }

@@ -70,6 +70,7 @@ const findText = (e: unknown) => {
 };
 
 beforeEach(() => {
+  vi.resetModules(); // a fresh session per test: model runs and the failure pause are kept per tab
   vi.useFakeTimers({ now: BUILT_MS + 3600_000 });
   urls = [];
   blendCalls = [];

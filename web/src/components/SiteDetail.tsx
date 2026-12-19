@@ -17,9 +17,10 @@ const signed = (v: number | null | undefined) => (v == null ? "–" : `${v > 0 ?
 const fmtAt = (at: string) =>
   new Date(parseStamp(at)).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", timeZone: "UTC" });
 
-export type Props = { site: Reachable; forecast: ForecastIndex | null; refreshTick: number; onClose: () => void };
+/** `openTick`: the Refresh count when this site was opened (see ForecastPanel). */
+export type Props = { site: Reachable; forecast: ForecastIndex | null; refreshTick: number; openTick?: number; onClose: () => void };
 
-export default function SiteDetail({ site, forecast, refreshTick, onClose }: Props) {
+export default function SiteDetail({ site, forecast, refreshTick, openTick, onClose }: Props) {
   const [series, setSeries] = useState<Series | null>(null);
   const [err, setErr] = useState(false);
   const file = `${site.t.split(":")[0]}_${site.t.split(":")[1]}.json`;
@@ -81,7 +82,7 @@ export default function SiteDetail({ site, forecast, refreshTick, onClose }: Pro
         </div>
       </dl>
 
-      <ForecastPanel site={site} forecast={forecast} refreshTick={refreshTick} />
+      <ForecastPanel site={site} forecast={forecast} refreshTick={refreshTick} openTick={openTick} />
 
       <h3>Snow water equivalent this season</h3>
       {err && <p className="muted">Couldn't load the season history for this site.</p>}

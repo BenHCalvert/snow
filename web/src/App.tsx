@@ -162,6 +162,10 @@ export default function App() {
       .sort((a, b) => rankValue(metric, b) - rankValue(metric, a) || a.hrs - b.hrs);
   }, [merged, hub, hours, metric]);
   const sel = reachable.find((s) => s.t === selected) ?? null;
+  // The Refresh count when the open site was chosen: a tap after that, even while the detail view's code or the
+  // forecast is still loading, re-fetches its forecast once they're in (CC2-2).
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const openTick = useMemo(() => refreshTick, [selected]);
 
   // A `site` that isn't reachable shows no detail; drop it, so it can't reopen on its own when the range widens or
   // ride along hidden in a shared link (CC-8, T4).
@@ -250,7 +254,7 @@ export default function App() {
         </div>
 
         {sel ? (
-          <SiteDetail key={sel.t} site={sel} forecast={forecast} refreshTick={refreshTick} onClose={() => setSelected(null)} />
+          <SiteDetail key={sel.t} site={sel} forecast={forecast} refreshTick={refreshTick} openTick={openTick} onClose={() => setSelected(null)} />
         ) : (
           <>
             <p className="count">
