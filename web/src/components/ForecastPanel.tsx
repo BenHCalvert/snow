@@ -15,6 +15,7 @@ import {
   openMeteoUrl,
   range,
   shortDay,
+  siteOf,
   stationToday,
   usable,
   weightOn,
@@ -51,7 +52,7 @@ const WIND_BAR = "#90a4ae";
 const GUST_DOT = "#37474f";
 
 export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
-  const covered = usable(forecast) && forecast.sites[site.t] != null;
+  const covered = siteOf(forecast, site.t) != null; // a record the page can't read counts as no forecast (H2-1)
   const models = forecast?.models;
   const [detail, setDetail] = useState<Detail | null>(null);
   const [loadErr, setLoadErr] = useState(false);

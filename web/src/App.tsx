@@ -3,16 +3,14 @@ import SnowMap from "./components/SnowMap";
 import ErrorBoundary from "./components/ErrorBoundary";
 import type { Props as SiteDetailProps } from "./components/SiteDetail";
 import { METRICS, colorFor, rankValue } from "./metrics";
-import { applyLive, fetchLive, freshness, type Live } from "./live";
-import { next72, usable, type ForecastIndex } from "./forecast";
+import { applyLive, fetchLive, freshness, stationDay, stdOffsetHours, type Live } from "./live";
+import { next72, siteOf, usable, type ForecastIndex } from "./forecast";
 import { checkSnapshot, getJson, HOURS, parseHours } from "./data";
 import type { Hub, Meta, MetricKey, Reachable, Station } from "./types";
 
 // State lives in the URL so any view can be shared: ?from=boise&hours=3&metric=pctMed&site=637:ID:SNTL
 const params = new URLSearchParams(location.search);
 const isMetric = (m: string | null): m is MetricKey => m != null && Object.prototype.hasOwnProperty.call(METRICS, m);
-const localDate = (d = new Date()) =>
-  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 
 /** A Refresh within this long of the last good live fetch skips those stations: NRCS readings are hourly (U5). */
 const REFRESH_COOLDOWN_MS = 60_000;
@@ -140,16 +138,20 @@ export default function App() {
     return () => clearTimeout(id);
   }, [inRange, loadLive]);
 
-  const today = localDate(new Date(now)); // advances past midnight with the label's clock
+  // "Stale" counts the station's own days, as the pipeline does (C37): stations keep Pacific or Mountain standard
+  // time, so these two dates advance past each midnight with the label's clock.
+  const pacificDay = stationDay(now, -8);
+  const mountainDay = stationDay(now, -7);
   // The forecast window starts at the next whole hour, so the ranking only needs to change hourly.
   const fcHour = Math.ceil(now / 3_600_000);
   const merged = useMemo(
     () =>
       stations.map((s) => {
-        const site = usable(forecast) ? forecast.sites[s.t] : undefined;
+        const today = stdOffsetHours(s.st, s.lat, s.lon) === -8 ? pacificDay : mountainDay;
+        const site = siteOf(forecast, s.t); // a record the page can't read means no forecast for that station (H2-1)
         return { ...applyLive(s, live[s.t], today), fcst3: site ? next72(site, fcHour * 3_600_000) : null };
       }),
-    [stations, live, today, forecast, fcHour],
+    [stations, live, pacificDay, mountainDay, forecast, fcHour],
   );
 
   const reachable: Reachable[] = useMemo(() => {

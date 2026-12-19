@@ -6,8 +6,10 @@ import type { Hub, Meta, Station } from "./types";
 /** Same-origin data files are small; past this the request is given up and the page says so. */
 export const DATA_TIMEOUT_MS = 30_000;
 
-/** Fetch JSON, rejecting on an HTTP error, a parse error, an abort through `signal`, or `timeoutMs` elapsing. */
+/** Fetch JSON, rejecting on an HTTP error, a parse error, an abort through `signal`, or `timeoutMs` elapsing. A signal
+ *  that is already aborted sends nothing (CC2-5). */
 export function getJson<T = unknown>(url: string, signal?: AbortSignal, timeoutMs = DATA_TIMEOUT_MS): Promise<T> {
+  if (signal?.aborted) return Promise.reject(new DOMException("The request was cancelled.", "AbortError"));
   const ctl = new AbortController();
   const abort = () => ctl.abort();
   signal?.addEventListener("abort", abort);

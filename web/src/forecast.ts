@@ -96,19 +96,31 @@ const HOUR = 3600;
 export const usable = (i: ForecastIndex | null): i is ForecastIndex & { sites: Record<string, IndexSite> } =>
   i != null && (i.status === "ok" || i.status === "stale") && i.sites != null;
 
+/** A site record the page can read: an hourly array and a start time. Anything else (an older schema, a corrupted
+ *  last-good file) means the station has no forecast, so one bad record can't take the page down (H2-1, T12). */
+export const siteUsable = (site: unknown): site is IndexSite =>
+  typeof site === "object" && site != null && Array.isArray((site as IndexSite).s) && Number.isFinite((site as IndexSite).h0);
+
+/** The station's record in a usable index, or undefined when it has none or the record can't be read. */
+export const siteOf = (i: ForecastIndex | null, t: string): IndexSite | undefined => {
+  const site = usable(i) && Object.prototype.hasOwnProperty.call(i.sites, t) ? i.sites[t] : undefined;
+  return siteUsable(site) ? site : undefined;
+};
+
 /**
  * New snow over the next 72 hours from `nowMs`, from a station's hourly blend. The page sums from its own
  * clock, so the ranking stays right when the scheduled build is hours old. Null if over 10% of the hours are
  * missing (the build is too old, or no model covers them).
  */
 export function next72(site: IndexSite, nowMs: number): number | null {
+  if (!siteUsable(site)) return null;
   const now = Math.ceil(nowMs / 1000 / HOUR) * HOUR; // next whole hour, like the engine
   let sum = 0;
   let have = 0;
   for (let h = 0; h < 72; h++) {
     const i = Math.round((now + h * HOUR - (site.h0 - HOUR)) / HOUR);
     const v = i >= 0 ? site.s[i] : undefined;
-    if (v != null) {
+    if (typeof v === "number" && Number.isFinite(v)) {
       sum += v;
       have++;
     }
@@ -139,9 +151,13 @@ export function openMeteoUrl(s: { lat: number; lon: number; elev: number }, mode
 /** Longest upstream error text shown to the user (T11). */
 export const MAX_REASON = 200;
 
+const abortError = () => new DOMException("The request was cancelled.", "AbortError");
+
 /** Fetch the latest run as raw JSON text (the engine parses it). Rejects with a readable reason of at most
- *  MAX_REASON characters, after `timeoutMs`, or when `signal` aborts. */
+ *  MAX_REASON characters, after `timeoutMs`, or when `signal` aborts. A signal that is already aborted sends
+ *  nothing (CC2-5). */
 export async function fetchOpenMeteo(url: string, timeoutMs = 20_000, signal?: AbortSignal): Promise<string> {
+  if (signal?.aborted) throw abortError();
   const ctl = new AbortController();
   const abort = () => ctl.abort();
   signal?.addEventListener("abort", abort);
