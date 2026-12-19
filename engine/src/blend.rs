@@ -24,6 +24,9 @@ use crate::slr::split;
 use crate::time::{date_string, interval_day, local_day, HOUR};
 use crate::weights::{Params, LEADS};
 
+/// The range shown with a forecast, daily and over 72 hours: the models' weighted 20th to 80th percentile (C14).
+const RANGE: (f64, f64) = (0.2, 0.8);
+
 /// Station facts the blend needs besides model output.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Context {
@@ -336,8 +339,8 @@ pub fn blend(h: &Hourly, p: &Params, ctx: &Context, now: i64, disabled: &[String
         let day_w: BTreeMap<String, f64> =
             used_w.into_iter().map(|(id, w)| (id, (w / total_w * 1000.0).round() / 1000.0)).collect();
         let wind = blend_wind_exact(&winds);
-        let lo = weighted_percentile(&snows, 0.2);
-        let hi = weighted_percentile(&snows, 0.8);
+        let lo = weighted_percentile(&snows, RANGE.0);
+        let hi = weighted_percentile(&snows, RANGE.1);
         // The blend is a weighted mean, so keep it inside its own range when the percentiles are tight.
         let (lo, hi) = match (snow, lo, hi) {
             (Some(s), Some(l), Some(u)) => (Some(l.min(s)), Some(u.max(s))),
@@ -424,8 +427,8 @@ fn window(
             totals.push((got.iter().map(|x| x.0).sum::<f64>(), w));
         }
     }
-    let lo = weighted_percentile(&totals, 0.2).unwrap_or(snow).min(snow);
-    let hi = weighted_percentile(&totals, 0.8).unwrap_or(snow).max(snow);
+    let lo = weighted_percentile(&totals, RANGE.0).unwrap_or(snow).min(snow);
+    let hi = weighted_percentile(&totals, RANGE.1).unwrap_or(snow).max(snow);
     Some((snow, lo, hi))
 }
 
