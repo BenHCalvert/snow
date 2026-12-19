@@ -16,7 +16,7 @@ const signed = (v: number | null | undefined) => (v == null ? "–" : `${v > 0 ?
 const fmtAt = (at: string) =>
   new Date(parseStamp(at)).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", timeZone: "UTC" });
 
-type Props = { site: Reachable; forecast: ForecastIndex | null; refreshTick: number; onClose: () => void };
+export type Props = { site: Reachable; forecast: ForecastIndex | null; refreshTick: number; onClose: () => void };
 
 export default function SiteDetail({ site, forecast, refreshTick, onClose }: Props) {
   const [series, setSeries] = useState<Series | null>(null);
