@@ -10,7 +10,7 @@ import shutil
 import sys
 import tempfile
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).parents[1]))

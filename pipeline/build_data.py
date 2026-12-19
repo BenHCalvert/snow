@@ -58,7 +58,8 @@ def clean_values(d):
     for e, by_day in d.items():
         rows = {}
         for k, v in by_day.items():
-            value, median = (number(v[0]), number(v[1])) if isinstance(v, (list, tuple)) and len(v) == 2 else (None, None)
+            ok = isinstance(v, (list, tuple)) and len(v) == 2
+            value, median = (number(v[0]), number(v[1])) if ok else (None, None)
             if e in NON_NEGATIVE and value is not None and value < 0:
                 value = None
             rows[k] = (value, median)
