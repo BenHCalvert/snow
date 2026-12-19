@@ -198,7 +198,8 @@ pub struct Index {
     pub sites: BTreeMap<String, IndexSite>,
     /// Stations we couldn't build, with the reason.
     pub failed: BTreeMap<String, String>,
-    /// Stations built with a caveat (e.g. prior weights only), with the reason.
+    /// Stations built with a caveat, with the reason. Unusable history: "history unusable, using ...: why", naming
+    /// the weights the station got instead (the pooled record of every station, or the hand-set prior weights).
     pub warnings: BTreeMap<String, String>,
 }
 
@@ -215,8 +216,8 @@ struct Prepared<'a> {
     obs: BTreeMap<i64, ObsDay>,
     hist: History,
     skill: Skill,
-    /// A non-fatal problem, e.g. unusable verification history (the station falls back to prior weights).
-    warning: Option<String>,
+    /// Why the station's verification history was unusable, if it was (non-fatal: it is weighted without it).
+    history_error: Option<String>,
 }
 
 fn prepare(s: &StationInput, now: i64, window_days: i64) -> Result<Prepared<'_>, String> {
@@ -231,17 +232,17 @@ fn prepare(s: &StationInput, now: i64, window_days: i64) -> Result<Prepared<'_>,
     let hourly = forecast_from_open_meteo(fc, off)?;
     let today = local_day(now, off);
     let obs = s.obs.as_ref().map(observed).unwrap_or_default();
-    let (hist, warning) = match s
+    let (hist, history_error) = match s
         .history
         .as_ref()
         .map(|h| history_from_open_meteo(h, off, MAX_GRADED_LEAD, history_hours(window_days)))
     {
         Some(Ok(h)) => (history_days(&h, off), None),
-        Some(Err(e)) => (Default::default(), Some(format!("history unusable, using prior weights: {e}"))),
+        Some(Err(e)) => (Default::default(), Some(e)),
         None => (Default::default(), None),
     };
     let skill = score(&obs, &hist, |d| d >= today - window_days && d < today);
-    Ok(Prepared { input: s, off, today, hourly, obs, hist, skill, warning })
+    Ok(Prepared { input: s, off, today, hourly, obs, hist, skill, history_error })
 }
 
 /// Longest history time axis accepted: the pipeline asks for the window plus a day each side (UTC dates);
@@ -321,12 +322,7 @@ pub fn build(input: &BuildInput) -> Result<(Index, Vec<Detail>), String> {
     let mut prepared = Vec::new();
     for s in &input.stations {
         match isolated(|| prepare(s, now, input.window_days)) {
-            Ok(p) => {
-                if let Some(w) = &p.warning {
-                    warnings.insert(s.t.clone(), w.clone());
-                }
-                prepared.push(p);
-            }
+            Ok(p) => prepared.push(p),
             Err(e) => {
                 failed.insert(s.t.clone(), e);
             }
@@ -353,6 +349,14 @@ pub fn build(input: &BuildInput) -> Result<(Index, Vec<Detail>), String> {
     drop(records);
 
     let regional = cfg.regional.then_some(&region);
+    // A station without a usable record of its own leans on the pooled record when there is one (C11), so say which.
+    let pooled = regional.is_some_and(|r| r.values().flat_map(|m| m.values()).any(|s| s.n > 0));
+    let fallback = if pooled { "the pooled record of every station" } else { "prior weights" };
+    for p in &prepared {
+        if let Some(e) = &p.history_error {
+            warnings.insert(p.input.t.clone(), format!("history unusable, using {fallback}: {e}"));
+        }
+    }
     let mut details = Vec::new();
     for p in prepared {
         let t = p.input.t.clone();
