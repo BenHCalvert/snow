@@ -27,8 +27,18 @@ export type Live = {
 type Point = { date: string; value?: number | null };
 type ApiStation = { stationTriplet: string; data?: { stationElement: { elementCode: string }; values?: Point[] }[] };
 
-/** NRCS hourly timestamps carry no time zone; treat them as naive and do arithmetic in UTC. */
-export const parseStamp = (s: string) => Date.parse(`${s.replace(" ", "T")}:00Z`);
+const stamps = new Map<string, number>();
+/** NRCS hourly timestamps carry no time zone; treat them as naive and do arithmetic in UTC. Every station in a
+ *  response shares the same few hundred stamps, so each is parsed once (perf O11). */
+export const parseStamp = (s: string) => {
+  let t = stamps.get(s);
+  if (t === undefined) {
+    if (stamps.size > 10_000) stamps.clear();
+    t = Date.parse(`${s.replace(" ", "T")}:00Z`);
+    stamps.set(s, t);
+  }
+  return t;
+};
 
 const median = (xs: number[]) => {
   const a = [...xs].sort((p, q) => p - q);
@@ -165,9 +175,10 @@ export async function fetchLive(triplets: string[], now = new Date()): Promise<L
       const ts = parseStamp(p.date);
       return Number.isFinite(ts) && ts <= last;
     });
-  const newest = raw.reduce((m, st) => Math.max(m, lastStamp(el(st, "SNWD"))), -Infinity);
+  const pts = raw.map((st) => ({ t: st.stationTriplet, dep: el(st, "SNWD"), swe: el(st, "WTEQ") }));
+  const newest = pts.reduce((m, p) => Math.max(m, lastStamp(p.dep)), -Infinity);
   const data: Record<string, Live> = {};
-  for (const st of raw) data[st.stationTriplet] = summarize(el(st, "SNWD"), el(st, "WTEQ"), fetched, newest);
+  for (const p of pts) data[p.t] = summarize(p.dep, p.swe, fetched, newest);
   return { data, failed };
 }
 
