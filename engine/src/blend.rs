@@ -8,7 +8,8 @@
 //!   models' own daily totals, so it shows how much the models disagree.
 //! * Temperatures are the weighted mean of the models' daily max and min.
 //! * Wind: weighted mean of the models' daily mean and peak sustained speed and peak gust, and a prevailing
-//!   direction from a circular mean weighted by blend weight times speed.
+//!   direction from a circular mean weighted by blend weight times speed. Only the models the day's snow uses
+//!   count (same weights as the snow), and the Wind loading thresholds see the values before rounding.
 
 use std::collections::BTreeMap;
 
@@ -68,9 +69,27 @@ pub struct WindDay {
     pub dir: Option<f64>,
 }
 
-/// Weighted blend of models' daily wind. `items` are (model's day, blend weight); weights are renormalized over
-/// the models that have wind for the day, and over those with gusts for the gust.
+impl WindDay {
+    /// Whole mph and degrees, as published.
+    fn rounded(self) -> WindDay {
+        WindDay {
+            mean: self.mean.round(),
+            max: self.max.round(),
+            gust: self.gust.map(f64::round),
+            dir: self.dir.map(f64::round),
+        }
+    }
+}
+
+/// Weighted blend of models' daily wind, rounded to whole mph and degrees as published. `items` are (model's
+/// day, blend weight); weights are renormalized over the models that have wind for the day, and over those with
+/// gusts for the gust.
 pub fn blend_wind(items: &[(WindAgg, f64)]) -> Option<WindDay> {
+    blend_wind_exact(items).map(WindDay::rounded)
+}
+
+/// [`blend_wind`] before rounding. The Wind loading thresholds compare these values, so 14.6 mph is under 15.
+fn blend_wind_exact(items: &[(WindAgg, f64)]) -> Option<WindDay> {
     let tw: f64 = items.iter().map(|x| x.1).sum();
     if tw <= 0.0 {
         return None;
@@ -79,7 +98,7 @@ pub fn blend_wind(items: &[(WindAgg, f64)]) -> Option<WindDay> {
     let max = items.iter().map(|(a, w)| a.max * w).sum::<f64>() / tw;
     let gust = weighted_mean(items.iter().filter_map(|(a, w)| a.gust.map(|g| (g, *w))));
     let dir = circular_mean(&items.iter().filter_map(|(a, w)| a.dir.map(|d| (d, w * a.mean))).collect::<Vec<_>>());
-    Some(WindDay { mean: mean.round(), max: max.round(), gust: gust.map(f64::round), dir: dir.map(f64::round) })
+    Some(WindDay { mean, max, gust, dir })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -278,9 +297,6 @@ pub fn blend(h: &Hourly, p: &Params, ctx: &Context, now: i64, disabled: &[String
         for (k, ((id, _), md)) in models.iter().zip(&model_days).enumerate() {
             let w = p.weight(id, lead);
             let wind = model_wind[k].get(&day).copied();
-            if let Some(a) = wind.filter(|_| w > 0.0) {
-                winds.push((a, w));
-            }
             let Some(d) = md.get(&day) else { continue };
             if let (Some(x), Some(n_)) = (d.tmax, d.tmin) {
                 tmaxes.push((x, w));
@@ -289,6 +305,10 @@ pub fn blend(h: &Hourly, p: &Params, ctx: &Context, now: i64, disabled: &[String
             let (Some(s), Some(pr)) = (d.snow, d.precip) else { continue };
             if w > 0.0 {
                 used_w.insert((*id).clone(), w);
+                // Wind blends with the same weights as the snow: only models the snow uses this day.
+                if let Some(a) = wind {
+                    winds.push((a, w));
+                }
             }
             snows.push((s, w));
             all_w += w;
@@ -310,7 +330,7 @@ pub fn blend(h: &Hourly, p: &Params, ctx: &Context, now: i64, disabled: &[String
         let total_w: f64 = used_w.values().sum();
         let day_w: BTreeMap<String, f64> =
             used_w.into_iter().map(|(id, w)| (id, (w / total_w * 1000.0).round() / 1000.0)).collect();
-        let wind = blend_wind(&winds);
+        let wind = blend_wind_exact(&winds);
         let lo = weighted_percentile(&snows, 0.2);
         let hi = weighted_percentile(&snows, 0.8);
         // The blend is a weighted mean, so keep it inside its own range when the percentiles are tight.
@@ -352,7 +372,7 @@ pub fn blend(h: &Hourly, p: &Params, ctx: &Context, now: i64, disabled: &[String
             },
             call: None,
             tags: vec![],
-            wind,
+            wind: wind.map(WindDay::rounded),
             m,
             w: day_w,
         });

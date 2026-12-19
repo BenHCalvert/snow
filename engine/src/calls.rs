@@ -93,9 +93,8 @@ pub fn calls(days: &[DayInput], prev: Option<ObsDay>, recent: Option<f64>) -> Ve
         };
         let le = |t: Option<f64>, x: f64| t.is_some_and(|t| t <= x);
         let rain = d.rain.unwrap_or(0.0) >= RAIN_IN || (d.rain_share >= 0.4 && d.precip.unwrap_or(0.0) >= RAIN_IN);
-        let powder = !rain
-            && ((snow >= POWDER_IN && le(d.tmax, POWDER_MAX_F))
-                || (prev_snow >= POWDER_IN && le(d.tmax, POWDER_MAX_F - 1.0)));
+        // As the panel explains it: 4" or more of new snow that day, with a high at or below 31°F.
+        let powder = !rain && snow >= POWDER_IN && le(d.tmax, POWDER_MAX_F);
         let dense = !rain
             && !powder
             && snow >= DENSE_IN
@@ -178,7 +177,8 @@ mod tests {
         let c = call_of(&[day(4.5, 28.0, 15.0), day(9.0, 29.0, 26.0), day(0.5, 30.0, 22.0), day(0.0, 20.0, 2.0)]);
         assert_eq!(c[0], Some(Call::Powder));
         assert_eq!(c[1], Some(Call::Powder));
-        assert_eq!(c[2], Some(Call::Powder)); // the morning after, still cold
+        // The morning after gets only a trace, so it isn't Powder: the panel says Powder is 4" or more.
+        assert_eq!(c[2], Some(Call::NoNewSnow));
         assert_eq!(c[3], Some(Call::StayedCold));
     }
 
