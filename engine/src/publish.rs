@@ -171,13 +171,23 @@ fn prepare(s: &StationInput, now: i64, window_days: i64) -> Result<Prepared<'_>,
     let hourly = forecast_from_open_meteo(fc, off)?;
     let today = local_day(now, off);
     let obs = s.obs.as_ref().map(observed).unwrap_or_default();
-    let (hist, warning) = match s.history.as_ref().map(|h| history_from_open_meteo(h, off, MAX_GRADED_LEAD)) {
+    let (hist, warning) = match s
+        .history
+        .as_ref()
+        .map(|h| history_from_open_meteo(h, off, MAX_GRADED_LEAD, history_hours(window_days)))
+    {
         Some(Ok(h)) => (history_days(&h, off), None),
         Some(Err(e)) => (Default::default(), Some(format!("history unusable, using prior weights: {e}"))),
         None => (Default::default(), None),
     };
     let skill = score(&obs, &hist, |d| d >= today - window_days && d < today);
     Ok(Prepared { input: s, off, today, hourly, obs, hist, skill, warning })
+}
+
+/// Longest history time axis accepted: the pipeline asks for the window plus a day each side (UTC dates);
+/// allow a week of slack.
+fn history_hours(window_days: i64) -> usize {
+    (window_days as usize + 7) * 24
 }
 
 fn finish(p: Prepared, now: i64, window_days: i64, cfg: Config, regional: Option<&Skill>) -> Detail {

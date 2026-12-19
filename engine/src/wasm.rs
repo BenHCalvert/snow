@@ -18,8 +18,14 @@ pub fn version() -> String {
 }
 
 /// Convert a raw Open-Meteo forecast response (one location, GMT) into the engine's hourly JSON.
+///
+/// A malformed response (time axis out of order or decades long, bad offset) is an error string, never a trap:
+/// traps leak the module's stack, and the page keeps one instance for the whole session.
 #[wasm_bindgen(js_name = fromOpenMeteo)]
 pub fn from_open_meteo(raw: &str, offset_s: f64) -> Result<String, JsValue> {
+    if !offset_s.is_finite() || offset_s.abs() > 18.0 * 3600.0 {
+        return Err(err("bad UTC offset"));
+    }
     let v: Value = serde_json::from_str(raw).map_err(err)?;
     let h = forecast_from_open_meteo(&v, offset_s as i64).map_err(err)?;
     serde_json::to_string(&h).map_err(err)

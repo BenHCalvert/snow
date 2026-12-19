@@ -118,21 +118,68 @@ pub struct Parsed {
     pub vars: BTreeMap<(String, String), Vec<Option<f64>>>,
 }
 
+/// Longest hourly axis [`parse_open_meteo`] accepts: the verification window (60 days) plus slack. The parser
+/// allocates one slot per hour of the axis's *span*, so this bounds memory whatever the response says.
+pub const MAX_HOURS: usize = 64 * 24;
+/// Longest axis for a current forecast. The pipeline and the browser ask for 9 days (`past_days=1`,
+/// `forecast_days=8`); Open-Meteo serves at most 16 forecast days.
+pub const MAX_FORECAST_HOURS: usize = 18 * 24;
+/// UTC offsets beyond this don't exist; a larger `utc_offset_seconds` is a broken response.
+const MAX_OFFSET_S: i64 = 18 * HOUR;
+/// Upstream error text is copied into the published index, so it is cut to this many characters.
+pub const MAX_REASON_CHARS: usize = 200;
+
+/// Physically impossible hourly values (beyond US records, so no real storm is dropped) are treated as missing
+/// for that hour: precipitation outside 0-12 inches, temperature outside -80 to 130 °F, wind outside 0-250 mph.
+fn plausible(var: &str, x: f64) -> bool {
+    if var.starts_with("precipitation") {
+        (0.0..=12.0).contains(&x)
+    } else if var.starts_with("temperature") {
+        (-80.0..=130.0).contains(&x)
+    } else if var.starts_with("wind_speed") || var.starts_with("wind_gusts") {
+        (0.0..=250.0).contains(&x)
+    } else {
+        x.is_finite()
+    }
+}
+
+/// Parse an Open-Meteo response with a time axis of at most [`MAX_HOURS`].
 pub fn parse_open_meteo(v: &Value) -> Result<Parsed, String> {
+    parse_open_meteo_within(v, MAX_HOURS)
+}
+
+/// Parse an Open-Meteo response. The time axis must be whole hours, strictly increasing, and span at most
+/// `max_hours`; anything else is an error for this location, never a panic or a huge allocation.
+pub fn parse_open_meteo_within(v: &Value, max_hours: usize) -> Result<Parsed, String> {
     if v.get("error").and_then(Value::as_bool) == Some(true) {
-        return Err(format!("Open-Meteo error: {}", v.get("reason").and_then(Value::as_str).unwrap_or("unknown")));
+        let reason = v.get("reason").and_then(Value::as_str).unwrap_or("unknown");
+        return Err(format!("Open-Meteo error: {}", reason.chars().take(MAX_REASON_CHARS).collect::<String>()));
     }
     let hourly = v.get("hourly").and_then(Value::as_object).ok_or("no hourly block")?;
     let offset = v.get("utc_offset_seconds").and_then(Value::as_i64).unwrap_or(0);
-    let times: Vec<i64> = hourly
-        .get("time")
-        .and_then(Value::as_array)
-        .ok_or("no hourly.time")?
+    if offset.abs() > MAX_OFFSET_S {
+        return Err("bad utc_offset_seconds".into());
+    }
+    let raw_times = hourly.get("time").and_then(Value::as_array).ok_or("no hourly.time")?;
+    if raw_times.len() > max_hours {
+        return Err(format!("hourly.time has {} entries, more than {max_hours}", raw_times.len()));
+    }
+    let times: Vec<i64> = raw_times
         .iter()
         .map(|t| t.as_str().and_then(parse_utc).map(|e| e - offset).ok_or("bad time"))
         .collect::<Result<_, _>>()?;
     let t0 = *times.first().ok_or("empty hourly.time")?;
-    let n = ((times.last().unwrap() - t0) / HOUR + 1) as usize;
+    if times.windows(2).any(|w| w[1] <= w[0]) {
+        return Err("hourly.time is not strictly increasing".into());
+    }
+    if times.iter().any(|t| (t - t0) % HOUR != 0) {
+        return Err("hourly.time is not on whole hours".into());
+    }
+    let span = (times[times.len() - 1] - t0) / HOUR + 1;
+    if span > max_hours as i64 {
+        return Err(format!("hourly.time spans {span} hours, more than {max_hours}"));
+    }
+    let n = span as usize;
     let mut vars = BTreeMap::new();
     for (key, arr) in hourly {
         let Some(model) = MODELS.iter().find(|m| key.ends_with(&format!("_{}", m.id))) else { continue };
@@ -142,7 +189,7 @@ pub fn parse_open_meteo(v: &Value) -> Result<Parsed, String> {
         for (t, x) in times.iter().zip(arr) {
             let i = ((t - t0) / HOUR) as usize;
             if let Some(slot) = out.get_mut(i) {
-                *slot = x.as_f64().filter(|x| x.is_finite());
+                *slot = x.as_f64().filter(|x| plausible(&var, *x));
             }
         }
         vars.insert((var, model.id.to_string()), out);
@@ -184,7 +231,7 @@ impl Parsed {
 
 /// Current forecast (`precipitation`, `temperature_2m`) from an Open-Meteo response, with duplicates removed.
 pub fn forecast_from_open_meteo(v: &Value, offset_s: i64) -> Result<Hourly, String> {
-    let mut h = parse_open_meteo(v)?.hourly("precipitation", "temperature_2m");
+    let mut h = parse_open_meteo_within(v, MAX_FORECAST_HOURS)?.hourly("precipitation", "temperature_2m");
     if h.m.is_empty() {
         return Err("no model returned precipitation".into());
     }
@@ -193,9 +240,14 @@ pub fn forecast_from_open_meteo(v: &Value, offset_s: i64) -> Result<Hourly, Stri
 }
 
 /// Past forecasts by lead day from the Previous Runs API: `precipitation_previous_dayN` with
-/// `temperature_2m_previous_dayN` where it was requested.
-pub fn history_from_open_meteo(v: &Value, offset_s: i64, max_lead: u8) -> Result<BTreeMap<u8, Hourly>, String> {
-    let parsed = parse_open_meteo(v)?;
+/// `temperature_2m_previous_dayN` where it was requested. `max_hours` bounds the time axis (see [`MAX_HOURS`]).
+pub fn history_from_open_meteo(
+    v: &Value,
+    offset_s: i64,
+    max_lead: u8,
+    max_hours: usize,
+) -> Result<BTreeMap<u8, Hourly>, String> {
+    let parsed = parse_open_meteo_within(v, max_hours)?;
     let mut out = BTreeMap::new();
     for lead in 1..=max_lead {
         let mut h =
@@ -266,6 +318,37 @@ mod tests {
         let e = parse_open_meteo(&json!({"error": true, "reason": "Daily API request limit exceeded"})).err().unwrap();
         assert!(e.contains("limit exceeded"));
         assert!(parse_open_meteo(&json!({"hourly": {"time": []}})).is_err());
+    }
+
+    #[test]
+    fn time_axis_must_increase_by_whole_hours_within_the_limit() {
+        let with_times = |times: &[&str]| {
+            let n = times.len();
+            json!({"hourly": {"time": times, "precipitation_gfs_seamless": vec![0.1; n]}})
+        };
+        for bad in [
+            &["2026-12-18T07:00", "2026-12-18T05:00"][..], // backwards
+            &["2026-12-18T07:00", "2026-12-18T07:00"],     // repeated
+            &["2026-12-18T07:00", "2026-12-18T07:30"],     // not on the hour
+            &["2026-12-18T07:00", "2027-12-18T07:00"],     // a year of hours from two stamps
+        ] {
+            assert!(parse_open_meteo(&with_times(bad)).is_err(), "{bad:?}");
+        }
+        let nine_days = with_times(&["2026-12-18T00:00", "2026-12-26T23:00"]);
+        assert_eq!(
+            parse_open_meteo_within(&nine_days, MAX_FORECAST_HOURS).unwrap().vars.values().next().unwrap().len(),
+            216
+        );
+        assert!(parse_open_meteo_within(&nine_days, 215).is_err());
+        let mut r = response();
+        r["utc_offset_seconds"] = json!(i64::MAX);
+        assert!(parse_open_meteo(&r).is_err());
+    }
+
+    #[test]
+    fn long_error_reasons_are_cut() {
+        let e = parse_open_meteo(&json!({"error": true, "reason": "y".repeat(5000)})).err().unwrap();
+        assert_eq!(e.len(), "Open-Meteo error: ".len() + MAX_REASON_CHARS);
     }
 
     #[test]
