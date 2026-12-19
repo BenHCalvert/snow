@@ -2,14 +2,18 @@
 
 Open-Meteo's free tier allows about 600 calls a minute, 5,000 an hour, and 10,000 a day. A request counts as
 more than one call when it asks for many variables or many days, so every request here is weighed first and
-the client waits when a minute's budget would run over.
+the client waits when a minute's budget would run over. The budget can also cap the calls a run may send and set
+a deadline after which no request starts, so a slow or limiting upstream can't hold up the deploy.
 """
 import json
+import math
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from datetime import date
+
+from guards import clean_text, fetch_json
 
 FORECAST_API = "https://api.open-meteo.com/v1/forecast"
 PREVIOUS_RUNS_API = "https://previous-runs-api.open-meteo.com/v1/forecast"
@@ -20,7 +24,12 @@ COMMON = {"temperature_unit": "fahrenheit", "precipitation_unit": "inch", "timez
 
 
 class OpenMeteoError(Exception):
-    """A request that failed after retries, or one not worth retrying (the daily limit)."""
+    """A request that failed after retries, or one not worth retrying (the daily limit). `stop` means the rest of
+    this run's requests would fail the same way (a daily or hourly limit, the run's call cap or deadline)."""
+
+    def __init__(self, message, stop=False):
+        super().__init__(clean_text(message))
+        self.stop = stop
 
 
 def call_weight(locations, variables, days):
@@ -29,17 +38,33 @@ def call_weight(locations, variables, days):
 
 
 class Budget:
-    """Keeps the calls sent in any 60-second window under `per_minute`. Clock and sleep are injectable for tests."""
+    """Keeps the calls sent in any 60-second window under `per_minute`. Optionally caps the run's total at `cap`
+    calls and stops starting requests `seconds` after it was made. Clock and sleep are injectable for tests."""
 
-    def __init__(self, per_minute=400, clock=time.monotonic, sleep=time.sleep):
+    def __init__(self, per_minute=400, clock=time.monotonic, sleep=time.sleep, cap=None, seconds=None):
         self.per_minute = per_minute
         self.clock = clock
         self.sleep = sleep
+        self.cap = cap
+        self.deadline = None if seconds is None else clock() + seconds
         self.sent = []  # (time, weight)
         self.total = 0.0
 
+    def time_left(self):
+        return math.inf if self.deadline is None else self.deadline - self.clock()
+
+    def pause(self, seconds, sleep=None, why="out of time for this run"):
+        """Sleep, unless that would run past the deadline (then give up instead)."""
+        if seconds > self.time_left():
+            raise OpenMeteoError(why, stop=True)
+        (sleep or self.sleep)(seconds)
+
     def wait_for(self, weight):
+        if self.cap is not None and self.total + weight > self.cap:
+            raise OpenMeteoError(f"call cap reached ({self.total:.0f} of {self.cap:.0f} calls)", stop=True)
         while True:
+            if self.time_left() <= 0:
+                raise OpenMeteoError("out of time for this run", stop=True)
             now = self.clock()
             self.sent = [(t, w) for t, w in self.sent if now - t < 60]
             used = sum(w for _, w in self.sent)
@@ -47,7 +72,7 @@ class Budget:
                 self.sent.append((now, weight))
                 self.total += weight
                 return
-            self.sleep(max(0.5, 60 - (now - self.sent[0][0])))
+            self.pause(max(0.5, 60 - (now - self.sent[0][0])))
 
 
 def location_params(stations):
@@ -89,54 +114,94 @@ def query_weight(q):
 
 def _read_error(e):
     try:
-        return json.loads(e.read().decode()).get("reason", "")
+        return clean_text(json.loads(e.read(65536).decode()).get("reason", ""))
     except Exception:
         return ""
 
 
+def _retry_after(e):
+    try:
+        return float(e.headers.get("Retry-After"))
+    except Exception:
+        return None
+
+
 def get(url, query, budget, tries=4, backoff=5.0, timeout=120, opener=urllib.request.urlopen, sleep=time.sleep):
-    """GET with retries and exponential backoff. Returns a list with one response per location, in order."""
+    """GET with retries and exponential backoff. Returns a list with one response per location, in order.
+
+    `timeout` bounds each attempt as a whole (not just each socket read). Waits never run past the budget's deadline.
+    A daily or hourly limit, the run's call cap and the deadline raise at once with `stop` set."""
     full = f"{url}?{urllib.parse.urlencode(query)}"
     weight = query_weight(query)
     last = None
     for i in range(tries):
         budget.wait_for(weight)
+        wait = 0
         try:
-            with opener(urllib.request.Request(full, headers=UA), timeout=timeout) as r:
-                body = json.load(r)
+            body = fetch_json(opener, urllib.request.Request(full, headers=UA), min(timeout, budget.time_left()))
             return body if isinstance(body, list) else [body]
         except urllib.error.HTTPError as e:
             reason = _read_error(e)
             last = f"HTTP {e.code}: {reason or e.reason}"
-            if "daily" in reason.lower() or e.code in (400, 404):
+            if any(w in reason.lower() for w in ("daily", "hourly")):
+                raise OpenMeteoError(last, stop=True) from e  # won't clear within this run
+            if e.code in (400, 404):
                 raise OpenMeteoError(last) from e  # retrying won't help
             if e.code == 429:
-                sleep(60)  # minutely or hourly limit: wait out the window
+                wait = _retry_after(e) or 60  # minutely limit: wait out the window
+                if wait > 120:
+                    raise OpenMeteoError(f"{last} (retry after {wait:.0f} s)", stop=True) from e
         except Exception as e:  # timeouts, resets, bad JSON
             last = f"{type(e).__name__}: {e}"
         if i < tries - 1:
-            sleep(backoff * 3 ** i)
+            for pause in (wait, backoff * 3 ** i):
+                if pause:
+                    budget.pause(pause, sleep, why=f"{last}; out of time for this run")
     raise OpenMeteoError(last or "request failed")
 
 
-def fetch_batched(url, stations, make_query, budget, batch, log=print, **kw):
-    """Run `make_query(batch_of_stations)` for each batch. Returns ({triplet: response}, {triplet: error})."""
+def same_place(station, response, tolerance=0.5):
+    """Open-Meteo echoes each location's coordinates (snapped to its grid). False if they are clearly another
+    station's. A response without coordinates (an error object) can't be checked and passes."""
+    if not isinstance(response, dict):
+        return False
+    lat, lon = response.get("latitude"), response.get("longitude")
+    if not isinstance(lat, (int, float)) or not isinstance(lon, (int, float)):
+        return True
+    return abs(lat - station["lat"]) <= tolerance and abs(lon - station["lon"]) <= tolerance
+
+
+def fetch_batched(url, stations, make_query, budget, batch, log=print, give_up_after=2, **kw):
+    """Run `make_query(batch_of_stations)` for each batch. Returns ({triplet: response}, {triplet: error}).
+
+    Stops early on a daily or hourly limit, the run's call cap or deadline, or after `give_up_after` batches in a row
+    failed (the endpoint is down; more tries would only add load)."""
     out, failed = {}, {}
+    in_a_row = 0
     for i in range(0, len(stations), batch):
         chunk = stations[i:i + batch]
         try:
             res = get(url, make_query(chunk), budget, **kw)
             if len(res) != len(chunk):
                 raise OpenMeteoError(f"expected {len(chunk)} locations, got {len(res)}")
+            in_a_row = 0
             for s, r in zip(chunk, res):
-                out[s["t"]] = r
+                if not same_place(s, r):
+                    failed[s["t"]] = "Open-Meteo answered for another location"
+                elif r.get("error"):
+                    out[s["t"]] = {"error": True, "reason": clean_text(r.get("reason", "unknown"))}
+                else:
+                    out[s["t"]] = r
         except OpenMeteoError as e:
             log(f"open-meteo: batch {i // batch + 1} failed: {e}")
             for s in chunk:
                 failed[s["t"]] = str(e)
-            if "daily" in str(e).lower():
+            in_a_row += 1
+            if e.stop or in_a_row >= give_up_after:
+                why = str(e) if e.stop else f"{e} (gave up after {in_a_row} failed batches in a row)"
+                if not e.stop:
+                    log(f"open-meteo: {in_a_row} batches in a row failed; skipping the rest of this endpoint")
                 for s in stations[i + batch:]:
-                    failed[s["t"]] = str(e)
+                    failed[s["t"]] = why
                 break  # the rest would fail the same way
     return out, failed
-
