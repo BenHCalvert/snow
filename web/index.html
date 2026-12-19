@@ -6,6 +6,12 @@
     <meta name="description" content="Find the best snow within driving distance, compared to normal. Live NRCS SNOTEL data." />
     <title>Snow Within Reach</title>
     <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>❄️</text></svg>" />
+    <!-- Start the connections and data downloads the first map needs while the app's code is still loading. -->
+    <link rel="preconnect" href="https://tiles.openfreemap.org" crossorigin />
+    <link rel="preconnect" href="https://wcc.sc.egov.usda.gov" crossorigin />
+    <link rel="preload" href="./data/stations.json" as="fetch" crossorigin />
+    <link rel="preload" href="./data/hubs.json" as="fetch" crossorigin />
+    <link rel="preload" href="./data/meta.json" as="fetch" crossorigin />
   </head>
   <body>
     <div id="root"></div>

@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import SnowMap from "./components/SnowMap";
 import ErrorBoundary from "./components/ErrorBoundary";
-import SiteDetailView, { type Props as SiteDetailProps } from "./components/SiteDetail";
+import type { Props as SiteDetailProps } from "./components/SiteDetail";
 import { METRICS, colorFor, rankValue } from "./metrics";
 import { applyLive, fetchLive, freshness, type Live } from "./live";
 import { next72, usable, type ForecastIndex } from "./forecast";
@@ -24,6 +24,9 @@ const NO_FORECAST: ForecastIndex = { status: "unavailable", reason: "forecast.js
 /** Whether hub `h` reaches station `t` within `hours`. */
 const within = (h: Hub, t: string, hours: number) => typeof h.drive[t] === "number" && h.drive[t] <= hours;
 
+// The detail view (and Recharts with it) loads on demand, so the first map doesn't wait for it (P2, P3).
+const loadSiteDetail = () => import("./components/SiteDetail");
+const LazySiteDetail = lazy(loadSiteDetail);
 function SiteDetail(props: SiteDetailProps) {
   return (
     <ErrorBoundary
@@ -34,7 +37,9 @@ function SiteDetail(props: SiteDetailProps) {
         </section>
       }
     >
-      <SiteDetailView {...props} />
+      <Suspense fallback={<p className="muted">Loading…</p>}>
+        <LazySiteDetail {...props} />
+      </Suspense>
     </ErrorBoundary>
   );
 }
@@ -75,6 +80,14 @@ export default function App() {
       .then((f) => setForecast(typeof f === "object" && f != null && typeof (f as ForecastIndex).status === "string" ? (f as ForecastIndex) : NO_FORECAST))
       .catch(() => setForecast(NO_FORECAST));
   }, []);
+
+  // Fetch the detail view's code once the page is up, so opening a site doesn't wait for it.
+  const loaded = hubs.length > 0;
+  useEffect(() => {
+    if (!loaded) return;
+    const id = setTimeout(() => void loadSiteDetail().catch(() => {}), 2000);
+    return () => clearTimeout(id);
+  }, [loaded]);
 
   // Keep the "updated X ago" label current.
   useEffect(() => {
