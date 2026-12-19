@@ -420,8 +420,8 @@ export default function ForecastPanel({ site, forecast, refreshTick }: Props) {
             <summary>How this forecast works</summary>
             <p>
               Eight weather models each forecast precipitation, temperature, and wind at this station's elevation. Precipitation turns
-              into snow with a temperature-based snow ratio: about 8:1 near freezing, up to 13:1 when it's cold, and rain above
-              35°F. Every run, each model's past forecasts are graded against what this station's gauge caught. Models with
+              into snow with a temperature-based snow ratio: about 8:1 near freezing, up to 13:1 when it's cold. It's all snow at
+              or below 32°F, all rain at or above 35°F, and a mix in between. Every run, each model's past forecasts are graded against what this station's gauge caught. Models with
               smaller misses get much more weight. A station with a short record leans on what has worked across all Idaho
               stations, and with no record anywhere, on each model's usual strengths (HRRR, RRFS, and NBM for the next two
               days, ECMWF and AIFS further out).

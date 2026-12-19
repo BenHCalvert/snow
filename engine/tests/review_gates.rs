@@ -138,8 +138,8 @@ fn gate_t5_cli_writes_only_inside_out_dir() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------
-// G-E6  C1, C2: the snow ratio and rain/snow split match the README ("8:1 near freezing, up to 13:1 when cold, rain
-// above 35°F") and the code doc (all snow <= 32°F, all rain >= 35°F, linear between).
+// G-E6  C1, C2: the snow ratio and rain/snow split match the README ("all snow at or below 32°F, all rain at or above
+// 35°F, and a mix" in between) and the code doc (all snow <= 32°F, all rain >= 35°F, linear between).
 // ---------------------------------------------------------------------------------------------------------------
 #[test]
 fn gate_c1_c2_snow_ratio_and_split() {
