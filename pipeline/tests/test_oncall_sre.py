@@ -43,6 +43,7 @@ class SlowServer:
         self.sock.bind(("127.0.0.1", 0))
         self.sock.listen(16)
         self.url = f"http://127.0.0.1:{self.sock.getsockname()[1]}/v1/forecast"
+        self.hit = threading.Event()  # set once a request has come in
         threading.Thread(target=self.serve, daemon=True).start()
 
     def serve(self):
@@ -51,6 +52,7 @@ class SlowServer:
                 c, _ = self.sock.accept()
             except OSError:
                 return
+            self.hit.set()
             threading.Thread(target=self.handle, args=(c,), daemon=True).start()
 
     def handle(self, c):
@@ -171,6 +173,7 @@ class StepStoppedFromOutside(Base):
         proc = subprocess.Popen([sys.executable, str(py)], env={**os.environ, "FAKE_ENGINE_MODE": "ok"},
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        self.server = srv
         return proc
 
     def test_hard_deadline_falls_back_to_last_good(self):
@@ -189,19 +192,20 @@ class StepStoppedFromOutside(Base):
             with self.subTest(signal=sig.name):
                 (self.out / "forecast.json").unlink(missing_ok=True)
                 proc = self.start_step(hard_seconds=600)
-                time.sleep(1.5)  # stuck in the header read
+                self.assertTrue(self.server.hit.wait(15), "the step never reached Open-Meteo")
+                time.sleep(0.3)  # stuck in the header read
                 proc.send_signal(sig)
                 out, err = proc.communicate(timeout=10)
                 self.assertEqual(self.index()["status"], "stale", err)
 
     def test_ensure_republishes_last_good_when_the_step_left_nothing(self):
-        bf.ensure(self.cache, self.out, datetime.now(timezone.utc))
+        self.assertEqual(bf.ensure(self.cache, self.out, datetime.now(timezone.utc)), "stale")
         self.assertEqual(self.index()["status"], "stale")
         self.assertTrue(any((self.out / "forecast").iterdir()), "detail files come back from last-good")
 
     def test_ensure_leaves_a_finished_forecast_alone(self):
         (self.out / "forecast.json").write_text(json.dumps({"status": "ok", "built": "x", "sites": {}}))
-        bf.ensure(self.cache, self.out, datetime.now(timezone.utc))
+        self.assertIsNone(bf.ensure(self.cache, self.out, datetime.now(timezone.utc)))
         self.assertEqual(self.index()["status"], "ok")
 
     def test_ensure_replaces_a_half_written_forecast(self):
@@ -214,6 +218,7 @@ class StepStoppedFromOutside(Base):
                             "--cache", str(self.cache)], capture_output=True, text=True, timeout=30)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.index()["status"], "stale")
+        self.assertIn("::warning::The forecast step left no forecast.json", r.stdout)
 
 
 class NoForecastStations(Base):

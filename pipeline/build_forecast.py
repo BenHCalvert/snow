@@ -364,11 +364,10 @@ def _build(out_dir, states, engine, cache, now, fetch, budget, ledger, cold=Fals
 
 def ensure(cache, out_dir, now):
     """After the forecast step: if it left no readable forecast.json (it was killed before it could write one), write
-    the fallback. Returns the status found or written."""
+    the fallback and return its status. None if forecast.json was already in place."""
     try:
-        status = json.loads((out_dir / "forecast.json").read_text()).get("status")
-        if status in ("ok", "stale", "unavailable"):
-            return status
+        if json.loads((out_dir / "forecast.json").read_text()).get("status") in ("ok", "stale", "unavailable"):
+            return None
     except Exception:
         pass
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -402,11 +401,10 @@ def main():
         except Exception as e:
             log(f"could not make sure a forecast is published: {type(e).__name__}: {e}")
             status = "missing"
-        if status != "ok":
-            print(f"::warning::Forecast is {status}; the site deploys without a fresh forecast.")
+        if status:
+            print(f"::warning::The forecast step left no forecast.json; the forecast is {status}.")
         return
-    for sig in (signal.SIGALRM, signal.SIGTERM, signal.SIGINT):
-        signal.signal(sig, _stop)
+    handlers = {sig: signal.signal(sig, _stop) for sig in (signal.SIGALRM, signal.SIGTERM, signal.SIGINT)}
     signal.alarm(HARD_SECONDS)
     try:
         status = build(out, a.states.split(","), pathlib.Path(a.engine), cache)
@@ -415,12 +413,15 @@ def main():
         for sig in (signal.SIGTERM, signal.SIGINT):
             signal.signal(sig, signal.SIG_IGN)  # the fallback takes a moment; let it finish
         why = str(e) if isinstance(e, Stopped) else f"forecast step error: {type(e).__name__}"
-        log(f"{why}: {e}" if not isinstance(e, Stopped) else why)
+        log(why if isinstance(e, Stopped) else f"{why}: {e}")
         try:
             status = fallback(cache, out, why, datetime.now(timezone.utc))
         except Exception:
             status = "unavailable"
-    signal.alarm(0)
+    finally:
+        signal.alarm(0)
+        for sig, handler in handlers.items():
+            signal.signal(sig, handler)
     if status != "ok":
         print(f"::warning::Forecast is {status}; the site deploys without a fresh forecast.")
 
