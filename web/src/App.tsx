@@ -14,8 +14,11 @@ const isMetric = (m: string | null): m is MetricKey => m != null && Object.proto
 
 /** A Refresh within this long of the last good live fetch skips those stations: NRCS readings are hourly (U5). */
 const REFRESH_COOLDOWN_MS = 60_000;
-/** Stations whose fetch failed are retried on a range change only after this long; Retry asks again at once (U8). */
+/** Stations whose fetch failed are retried on a range change only after this long (U8). */
 const FAILED_BACKOFF_MS = 60_000;
+/** Retry asks again at once after a first failure, then waits longer after each failure in a row (10 s, 20 s, 40 s,
+ *  then a minute), so tapping Retry during an NRCS outage doesn't hammer it (UGC2-5). */
+const retryWaitMs = (failures: number) => (failures <= 1 ? 0 : Math.min(FAILED_BACKOFF_MS, 10_000 * 2 ** (failures - 2)));
 /** Shown in place of the forecast when forecast.json can't be loaded, so the page says so instead of loading forever. */
 const NO_FORECAST: ForecastIndex = { status: "unavailable", reason: "forecast.json didn't load", built: "", attribution: "" };
 
@@ -59,6 +62,7 @@ export default function App() {
   const [refreshTick, setRefreshTick] = useState(0); // bumps on Refresh so the open site re-fetches its forecast
   const requested = useRef(new Set<string>()); // triplets fetched or in flight, so range changes only fetch new ones
   const failedAt = useRef(new Map<string, number>()); // when each triplet's last fetch failed
+  const failures = useRef(new Map<string, number>()); // failed fetches in a row, per triplet
 
   useEffect(() => {
     const get = (f: string) => getJson(`./data/${f}`);
@@ -105,6 +109,8 @@ export default function App() {
       const { data, failed: bad } = await fetchLive(triplets);
       const at = Date.now();
       triplets.forEach((t) => failedAt.current.delete(t));
+      const badSet = new Set(bad);
+      triplets.forEach((t) => (badSet.has(t) ? failures.current.set(t, (failures.current.get(t) ?? 0) + 1) : failures.current.delete(t)));
       bad.forEach((t) => {
         requested.current.delete(t); // let a later range change or Retry try again
         failedAt.current.set(t, at);
@@ -119,7 +125,12 @@ export default function App() {
     } catch (e) {
       // fetchLive doesn't reject, but if it ever does the header must not stick on "Getting live readings…".
       console.warn("Live readings failed.", e);
-      triplets.forEach((t) => requested.current.delete(t));
+      const at = Date.now();
+      triplets.forEach((t) => {
+        requested.current.delete(t);
+        failedAt.current.set(t, at);
+        failures.current.set(t, (failures.current.get(t) ?? 0) + 1);
+      });
       setFailed((prev) => new Set([...prev, ...triplets]));
     } finally {
       setPending((n) => n - 1);
@@ -209,9 +220,12 @@ export default function App() {
               onClick={() => {
                 if (busy) return;
                 // Readings fetched in the last minute are still current (NRCS updates hourly), so only those older
-                // or failed are asked for again.
+                // or failed are asked for again; stations that keep failing wait a little longer each time.
                 const now = Date.now();
-                loadLive(inRange.filter((t) => failed.has(t) || !(now - (live[t]?.fetched ?? -Infinity) < REFRESH_COOLDOWN_MS)));
+                const retryable = (t: string) => now - (failedAt.current.get(t) ?? -Infinity) >= retryWaitMs(failures.current.get(t) ?? 0);
+                loadLive(
+                  inRange.filter((t) => (failed.has(t) ? retryable(t) : !(now - (live[t]?.fetched ?? -Infinity) < REFRESH_COOLDOWN_MS))),
+                );
                 setRefreshTick((n) => n + 1);
               }}
             >
@@ -249,7 +263,8 @@ export default function App() {
           </div>
           <p className="muted small">
             {METRICS[metric].help}
-            {metric === "fcst3" && !usable(forecast) && " The forecast isn't available right now; check back after the next update."}
+            {metric === "fcst3" && forecast === null && " Loading the forecast…"}
+            {metric === "fcst3" && forecast !== null && !usable(forecast) && " The forecast isn't available right now; check back after the next update."}
           </p>
         </div>
 
