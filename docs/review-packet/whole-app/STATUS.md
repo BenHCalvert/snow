@@ -27,8 +27,8 @@
 | 4 Adversarial | running (loop 1) |
 | 5 Perf measurement | pending |
 | 6 Cross-check (loop 1) | done for 7 of 8 reports, see crosscheck-loop1.md |
-| 7 Report (loop 1) | pending |
-| 8 Fix (loop 1) | pending |
+| 7 Report (loop 1) | loop-1 packet pushed (fe355d2); merged report written at the end |
+| 8 Fix (loop 1) | engine, web, pipeline merged into session branch at 932e53f (all suites green: engine 128, pipeline 96, web 143 + 3 skipped); docs fixer running |
 | 9 Re-review (loop 2, new pinned SHA) | pending |
 | 10 Fix (loop 2) + final report | pending |
 
@@ -55,3 +55,7 @@
 ## Notes
 
 - 06:37 UTC: the upstream reviewer reported a daily-limit 429 from Open-Meteo for this container. Orchestrator re-check at 06:37 UTC: 200 OK, per-minute limit 600, 599 remaining. Not reproduced (the container shares egress with other users, so the limit state is not ours to control). Phase 5 re-checks before the live run and waits for the 00:00 UTC reset if it is limited. Live calls from this container do not count against the GitHub Action's quota (different IP).
+| Fixer engine (loop 1) | a08a3cea80402c2d4 | .claude/worktrees/agent-a08a3cea80402c2d4, branch fix/loop1-engine | from 46ea647 | done: 4 commits, engine 128 pass, web 53 pass (WASM parity runs) |
+| Fixer pipeline (loop 1) | a658ec6ed93ad76fe | .claude/worktrees/agent-a658ec6ed93ad76fe, branch fix/loop1-pipeline | from 46ea647 | done: 5 commits, pipeline 96 pass |
+| Fixer web (loop 1) | a9663cf779e2981c5 | .claude/worktrees/agent-a9663cf779e2981c5, branch fix/loop1-web | from 46ea647 | done: 7 commits, web 138 pass |
+| Fixer docs (loop 1) | aaf0f7c85349e5cde | own worktree, branch fix/loop1-docs | from 932e53f | running |
