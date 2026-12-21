@@ -192,6 +192,9 @@ class StepStoppedFromOutside(Base):
         for sig in (signal.SIGTERM, signal.SIGINT):
             with self.subTest(signal=sig.name):
                 (self.out / "forecast.json").unlink(missing_ok=True)
+                # Each signal starts from no ledger: the one the previous subtest left reserves only the day's
+                # remaining scheduled runs, so late in the UTC day this step would keep last good without asking.
+                (self.cache / "ledger.json").unlink(missing_ok=True)
                 proc = self.start_step(hard_seconds=600)
                 self.assertTrue(self.server.hit.wait(15), "the step never reached Open-Meteo")
                 time.sleep(0.3)  # stuck in the header read
